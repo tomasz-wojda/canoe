@@ -1,0 +1,7 @@
+/*
+ * File: settings.gradle
+ * Purpose: Defines the Gradle root project identity for the Canoe local Groovy LLM
+ *          chat, operational status dashboard, and model-launcher server.
+ */
+
+rootProject.name = 'canoe'

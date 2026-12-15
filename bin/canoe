@@ -1,0 +1,32 @@
+#!/usr/bin/env sh
+# ==============================================================================
+# File: bin/canoe
+# Purpose: POSIX shell launcher for Canoe (macOS and Linux). Generates
+#          build/canoe.classpath via Gradle wrapper on first invocation if needed,
+#          then starts canoe.server.CanoeMain with sub-second C1/SerialGC flags.
+# ==============================================================================
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+CANOE_ROOT="$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)"
+CP_FILE="${CANOE_ROOT}/build/canoe.classpath"
+JAR_FILE="${CANOE_ROOT}/build/libs/canoe.jar"
+
+if [ ! -f "${CP_FILE}" ] || [ ! -f "${JAR_FILE}" ]; then
+    "${CANOE_ROOT}/gradlew" -p "${CANOE_ROOT}" jar --quiet
+fi
+
+CANOE_CP="$(tr -d '\r\n' < "${CP_FILE}")"
+if [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/java" ]; then
+    JAVA_BIN="${JAVA_HOME}/bin/java"
+else
+    JAVA_BIN="java"
+fi
+
+cd "${CANOE_ROOT}"
+exec "${JAVA_BIN}" \
+    -XX:TieredStopAtLevel=1 \
+    -XX:+UseSerialGC \
+    --enable-native-access=ALL-UNNAMED \
+    -cp "${CANOE_CP}" \
+    canoe.server.CanoeMain "$@"
