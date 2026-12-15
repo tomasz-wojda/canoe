@@ -1,0 +1,169 @@
+/*
+ * File: build.gradle
+ * Purpose: Configures the Gradle build, cross-platform Groovy 5/6 runtime resolution,
+ *          Javalin and SQLite dependencies, build-time SHA-256 and zero-remote-URL
+ *          vendored asset verification (checkVendor), and runtime classpath generation
+ *          (runtimeClasspathFile) for the Canoe local server.
+ */
+
+import java.security.MessageDigest
+
+plugins {
+    id 'groovy'
+    id 'application'
+}
+
+repositories {
+    mavenCentral()
+}
+
+/**
+ * Resolves a local Groovy 5+ installation directory across Windows and POSIX hosts.
+ * Inputs: environment variables CANOE_GROOVY_HOME and GROOVY_HOME plus standard paths.
+ * Output: File pointing to a valid Groovy 5/6 lib directory, or null when Maven Central fallback is required.
+ */
+def resolveLocalGroovyLib = {
+    List<String> candidates = [
+        System.getenv('CANOE_GROOVY_HOME'),
+        'C:/software/opt/groovy/groovy-6.0.0-beta-2',
+        '/opt/groovy/current',
+        System.getenv('GROOVY_HOME')
+    ].findAll { it != null && !it.trim().isEmpty() }
+
+    for (String candidate : candidates) {
+        // file(...) resolves a path relative to project root or absolute path into a java.io.File
+        File libDir = file("${candidate}/lib")
+        if (libDir.isDirectory()) {
+            // Only accept Groovy 5+ local distributions so JDK 26+ classfile bytecode is supported
+            boolean hasModernGroovy = libDir.listFiles()?.any { File f ->
+                f.name ==~ /groovy-[56]\..*\.jar/
+            }
+            if (hasModernGroovy) {
+                return libDir
+            }
+        }
+    }
+    return null
+}
+
+File groovyLib = resolveLocalGroovyLib()
+
+dependencies {
+    if (groovyLib != null) {
+        // Select only core, JSON, SQL, NIO, and date/time runtime modules from the verified local Groovy distribution
+        def groovyRuntimeJars = files(groovyLib.listFiles().findAll { File f ->
+            f.name ==~ /groovy-([56]\..*|json-.*|sql-.*|nio-.*|datetime-.*|dateutil-.*)\.jar/
+        })
+        implementation groovyRuntimeJars
+        testImplementation fileTree(dir: groovyLib, include: ['groovy-test-*.jar', 'junit-4*.jar', 'hamcrest-core-*.jar'])
+    } else {
+        // Portable Maven Central fallback when no local Groovy 5/6 installation exists
+        String groovyVer = '5.0.0'
+        implementation "org.apache.groovy:groovy:${groovyVer}"
+        implementation "org.apache.groovy:groovy-json:${groovyVer}"
+        implementation "org.apache.groovy:groovy-sql:${groovyVer}"
+        implementation "org.apache.groovy:groovy-nio:${groovyVer}"
+        implementation "org.apache.groovy:groovy-datetime:${groovyVer}"
+        implementation "org.apache.groovy:groovy-dateutil:${groovyVer}"
+        testImplementation "org.apache.groovy:groovy-test:${groovyVer}"
+    }
+
+    implementation 'io.javalin:javalin:6.7.0'
+    implementation 'org.xerial:sqlite-jdbc:3.45.1.0'
+    runtimeOnly 'org.slf4j:slf4j-nop:2.0.16'
+    testImplementation 'junit:junit:4.13.2'
+}
+
+application {
+    mainClass = 'canoe.server.CanoeMain'
+    // C1-only JIT tier and SerialGC keep startup sub-second and resident heap small; native access permits sqlite-jdbc JNI
+    applicationDefaultJvmArgs = [
+        '-XX:TieredStopAtLevel=1',
+        '-XX:+UseSerialGC',
+        '--enable-native-access=ALL-UNNAMED'
+    ]
+}
+
+tasks.withType(Test).configureEach {
+    useJUnit()
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+}
+
+tasks.named('jar') {
+    archiveFileName = 'canoe.jar'
+}
+
+/*
+ * Task: runtimeClasspathFile
+ * Purpose: Writes build/canoe.classpath containing the built jar and runtime dependencies
+ *          joined by OS File.pathSeparator so bin/canoe* launchers start without Gradle overhead.
+ */
+tasks.register('runtimeClasspathFile') {
+    def output = layout.buildDirectory.file('canoe.classpath')
+    def jarFile = tasks.named('jar').flatMap { it.archiveFile }
+    def runtime = configurations.runtimeClasspath
+    inputs.files(runtime)
+    inputs.file(jarFile)
+    outputs.file(output)
+    doLast {
+        List<File> entries = [jarFile.get().asFile] + runtime.files.toList()
+        output.get().asFile.text = entries*.absolutePath.join(File.pathSeparator) + '\n'
+    }
+}
+
+/*
+ * Task: checkVendor
+ * Purpose: Verifies SHA-256 digests of every vendored browser asset in public/vendor/SHA256SUMS
+ *          and fails the build if any CSS or HTML file references an external http(s):// or // URL.
+ */
+tasks.register('checkVendor') {
+    File vendorDir = file('src/main/resources/public/vendor')
+    File publicDir = file('src/main/resources/public')
+    inputs.dir(publicDir)
+    doLast {
+        File sumsFile = new File(vendorDir, 'SHA256SUMS')
+        if (!sumsFile.isFile()) {
+            throw new GradleException('Missing SHA256SUMS in src/main/resources/public/vendor')
+        }
+        List<String> problems = []
+        sumsFile.readLines().findAll { it.trim() }.each { String line ->
+            String[] parts = line.trim().split(/\s+/, 2)
+            String expectedHash = parts[0]
+            String relPath = parts[1].replaceFirst(/^\.\//, '')
+            File assetFile = new File(vendorDir, relPath)
+            if (!assetFile.isFile()) {
+                problems << "Missing vendored file: ${relPath}"
+            } else {
+                // MessageDigest.getInstance('SHA-256').digest(...) computes raw 32-byte SHA-256 hash of asset bytes
+                String actualHash = MessageDigest.getInstance('SHA-256').digest(assetFile.bytes).encodeHex().toString()
+                if (actualHash != expectedHash) {
+                    problems << "Checksum mismatch for ${relPath}: expected ${expectedHash}, got ${actualHash}"
+                }
+            }
+        }
+
+        def remoteCssPattern = ~/(?i)(url\(\s*["']?https?:|@import\s+(url\()?\s*["']?https?:)/
+        def remoteHtmlPattern = ~/(?i)(src|href|action)\s*=\s*["']?(https?:)?\/\//
+        if (publicDir.isDirectory()) {
+            publicDir.eachFileRecurse { File f ->
+                if (f.isFile() && f.name.endsWith('.css') && remoteCssPattern.matcher(f.getText('UTF-8')).find()) {
+                    problems << "Forbidden remote URL in CSS: ${f}"
+                }
+                if (f.isFile() && f.name.endsWith('.html') && remoteHtmlPattern.matcher(f.getText('UTF-8')).find()) {
+                    problems << "Forbidden remote URL in HTML: ${f}"
+                }
+            }
+        }
+        if (!problems.isEmpty()) {
+            throw new GradleException(problems.join('\n'))
+        }
+    }
+}
+
+tasks.named('processResources') {
+    dependsOn 'checkVendor'
+}
+
+tasks.named('jar') {
+    finalizedBy 'runtimeClasspathFile'
+}
