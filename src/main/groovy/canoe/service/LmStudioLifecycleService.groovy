@@ -9,6 +9,7 @@ package canoe.service
 import canoe.db.AuditRepository
 import canoe.db.ProviderRepository
 import canoe.domain.ConflictException
+import canoe.domain.Ids
 import canoe.domain.ProviderConnection
 import canoe.domain.ValidationException
 import canoe.lmstudio.LmStudioCli
@@ -147,10 +148,68 @@ class LmStudioLifecycleService {
             baseUrl: baseUrl,
             downloadedModels: downloaded,
             loadedModels: new ArrayList<Map<String, Object>>(mergedLoaded.values()),
-            loadInFlight: loadInFlight.get()
+            loadInFlight: loadInFlight.get(),
+            launchConfig: getLaunchConfig()
         ]
         cachedState = state
         return state
+    }
+
+    /**
+     * Loads the persisted local LM Studio launcher configuration from ProviderRepository.
+     * Inputs: none.
+     * Output: Map<String, Object> launch configuration.
+     */
+    Map<String, Object> getLaunchConfig() {
+        // ProviderRepository.loadLmStudioLaunchConfig returns defaults when no row exists
+        return providerRepo.loadLmStudioLaunchConfig()
+    }
+
+    /**
+     * Validates and persists local LM Studio launcher settings (modelKey, contextLength, gpuOffload,
+     * parallel, ttlSeconds, speculativeDraftMtp, replaceLoaded, identifier, serverPort) to SQLite.
+     * Inputs: params (Map launcher form parameters).
+     * Output: Persisted Map<String, Object>.
+     */
+    Map<String, Object> saveLaunchConfig(Map params) {
+        String modelKey = (params?.modelKey ?: '').toString().trim()
+        if (modelKey && !Ids.isValidModelKey(modelKey)) {
+            throw new ValidationException('Select a valid local model key.')
+        }
+
+        int ctx = parseBoundedInt(params?.contextLength, 32768, 512, 262144, 'Context length')
+        String gpu = (params?.gpuOffload ?: 'auto').toString().trim().toLowerCase(Locale.ROOT)
+        if (!(gpu in ['auto', 'max', 'off']) && !(gpu ==~ /^(0(\.\d{1,2})?|1(\.0{1,2})?)$/)) {
+            throw new ValidationException('GPU offload must be auto, max, off, or a ratio between 0.0 and 1.0.')
+        }
+        int par = parseBoundedInt(params?.parallel, 1, 1, 16, 'Parallel slot count')
+        int ttl = parseBoundedInt(params?.ttlSeconds, 0, 0, 86400, 'Idle TTL')
+        if (ttl != 0 && ttl < 60) {
+            throw new ValidationException('Idle TTL must be 0 (off) or between 60 and 86400 seconds.')
+        }
+
+        String ident = (params?.identifier ?: '').toString().trim()
+        if (ident && !Ids.isValidRuntimeIdentifier(ident)) {
+            throw new ValidationException('Custom model identifier may contain only letters, digits, dots, underscores, and hyphens.')
+        }
+        int srvPort = parseBoundedInt(params?.serverPort, 1234, 1024, 65535, 'LM Studio server port')
+
+        Map saved = providerRepo.saveLmStudioLaunchConfig([
+            modelKey: modelKey,
+            contextLength: ctx,
+            gpuOffload: gpu,
+            parallel: par,
+            ttlSeconds: ttl,
+            speculativeDraftMtp: (Boolean.TRUE == params?.speculativeDraftMtp || params?.speculativeDraftMtp?.toString() == '1'),
+            replaceLoaded: (params?.replaceLoaded == null) ? true : (Boolean.TRUE == params.replaceLoaded || params.replaceLoaded.toString() == '1'),
+            identifier: ident,
+            serverPort: srvPort
+        ])
+        if (!cachedState.isEmpty()) {
+            cachedState = new LinkedHashMap<String, Object>(cachedState) + [launchConfig: saved]
+        }
+        auditRepo?.append('lmstudio.config.save', modelKey ?: 'defaults', true, "ctx=${ctx}, gpu=${gpu}, parallel=${par}, ttl=${ttl}")
+        return saved
     }
 
     /**
@@ -213,6 +272,9 @@ class LmStudioLifecycleService {
                 cli.unloadModel('__all__')
             }
             Map loadRes = cli.loadModel(params)
+            if (loadRes.ok) {
+                saveLaunchConfig(params)
+            }
             auditRepo?.append('lmstudio.load.execute', modelKey, loadRes.ok as boolean, loadRes.message.toString())
             Map refreshed = refreshState()
             telemetryCollector?.setEnginePhase(loadRes.ok ? 'idle' : 'error', (params?.identifier ?: modelKey).toString())
@@ -233,5 +295,23 @@ class LmStudioLifecycleService {
         Map refreshed = refreshState()
         telemetryCollector?.setEnginePhase('idle', refreshed.loadedModels ? refreshed.loadedModels[0].identifier?.toString() : 'No model loaded')
         return [ok: res.ok, message: res.message, state: refreshed]
+    }
+
+    /**
+     * Parses an integer parameter with default fallback and inclusive range validation.
+     */
+    private static int parseBoundedInt(Object raw, int defaultVal, int min, int max, String label) {
+        String clean = (raw == null ? '' : raw.toString().trim())
+        if (!clean) {
+            return defaultVal
+        }
+        if (!clean.isInteger()) {
+            throw new ValidationException("${label} must be an integer between ${min} and ${max}.")
+        }
+        int val = Integer.parseInt(clean)
+        if (val < min || val > max) {
+            throw new ValidationException("${label} must be between ${min} and ${max}.")
+        }
+        return val
     }
 }

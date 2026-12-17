@@ -516,6 +516,70 @@ class CanoeServerContractAndPerfTest {
     }
 
     /**
+     * Verifies saving local LM Studio launcher config (POST /lmstudio/config), editing local
+     * conn_lmstudio endpoint settings, and creating/testing a Remote LM Studio connection via
+     * the 'lmstudio_remote' preset without requiring an API key.
+     * Inputs: none.
+     * Output: void.
+     */
+    @Test
+    void testLocalAndRemoteLmStudioConfigPersistence() {
+        // 1. Save local LM Studio launcher options via POST /lmstudio/config
+        HttpResponse<String> cfgResp = sendFormPost('/lmstudio/config', [
+            modelKey: 'qwen3-14b-instruct',
+            contextLength: '65536',
+            gpuOffload: '0.75',
+            parallel: '2',
+            ttlSeconds: '900',
+            speculativeDraftMtp: '1',
+            replaceLoaded: '0',
+            identifier: 'qwen-local'
+        ])
+        Assert.assertEquals(200, cfgResp.statusCode())
+
+        // Reload GET /models and confirm saved launcher options remain selected
+        String modelsHtml = sendGet('/models', true).body()
+        Assert.assertTrue(modelsHtml.contains('value="qwen3-14b-instruct"'))
+        Assert.assertTrue(modelsHtml.contains('<option value="65536" selected>'))
+        Assert.assertTrue(modelsHtml.contains('<option value="0.75" selected>'))
+        Assert.assertTrue(modelsHtml.contains('value="qwen-local"'))
+
+        // 2. Edit seeded local conn_lmstudio connection (baseUrl + reasoningFormat)
+        HttpResponse<String> localEditResp = sendFormPost('/providers/save', [
+            id: 'conn_lmstudio',
+            kind: 'local_lmstudio',
+            providerKey: 'lmstudio',
+            name: 'LM Studio (Local)',
+            baseUrl: "http://127.0.0.1:${mockLlmPort}/v1",
+            protocol: 'openai-chat',
+            reasoningFormat: 'deepseek',
+            ifRevision: '1'
+        ])
+        Assert.assertEquals(200, localEditResp.statusCode())
+        Assert.assertTrue(localEditResp.body().contains("http://127.0.0.1:${mockLlmPort}/v1"))
+
+        // 3. Open and save a Remote LM Studio connection via lmstudio_remote preset (optional API key)
+        HttpResponse<String> editorResp = sendGet('/providers/editor?preset=lmstudio_remote', true)
+        Assert.assertEquals(200, editorResp.statusCode())
+        Assert.assertTrue(editorResp.body().contains('LM Studio (Remote)'))
+
+        HttpResponse<String> remoteSaveResp = sendFormPost('/providers/save', [
+            kind: 'custom',
+            providerKey: 'lmstudio_remote',
+            name: 'LM Studio (Workstation GPU)',
+            baseUrl: "http://127.0.0.1:${mockLlmPort}/v1",
+            protocol: 'openai-chat',
+            reasoningFormat: 'auto',
+            apiKey: '',
+            manualModelId: 'kimi-k3.1-pro',
+            manualModelName: 'Kimi Remote'
+        ])
+        Assert.assertEquals(200, remoteSaveResp.statusCode())
+        Assert.assertTrue(remoteSaveResp.body().contains('LM Studio (Workstation GPU)'))
+        Assert.assertTrue(sendGet('/models', false).body().contains('LM Studio (Workstation GPU)'))
+    }
+
+    /**
      * Starts an ephemeral local JDK HttpServer simulating an OpenAI-compatible streaming /v1/chat/completions endpoint.
      * Inputs: none.
      * Output: void.

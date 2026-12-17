@@ -225,6 +225,94 @@ class ProviderRepository {
     }
 
     /**
+     * Loads the persisted local LM Studio launcher configuration from SQLite, returning defaults when unset.
+     * Inputs: none.
+     * Output: Map<String, Object> containing modelKey, contextLength, gpuOffload, parallel, ttlSeconds,
+     *         speculativeDraftMtp, replaceLoaded, identifier, and serverPort.
+     */
+    Map<String, Object> loadLmStudioLaunchConfig() {
+        return db.withSql { Sql sql ->
+            GroovyRowResult row = sql.firstRow('SELECT * FROM lmstudio_launch_config WHERE singleton = 1')
+            if (row == null) {
+                return [
+                    modelKey: '',
+                    contextLength: 32768,
+                    gpuOffload: 'auto',
+                    parallel: 1,
+                    ttlSeconds: 0,
+                    speculativeDraftMtp: false,
+                    replaceLoaded: true,
+                    identifier: '',
+                    serverPort: 1234
+                ]
+            }
+            return [
+                modelKey: (row.model_key ?: '').toString(),
+                contextLength: (row.context_length != null ? (row.context_length as int) : 32768),
+                gpuOffload: (row.gpu_offload ?: 'auto').toString(),
+                parallel: (row.parallel != null ? (row.parallel as int) : 1),
+                ttlSeconds: (row.ttl_seconds != null ? (row.ttl_seconds as int) : 0),
+                speculativeDraftMtp: ((row.speculative_draft_mtp ?: 0) as int) == 1,
+                replaceLoaded: ((row.replace_loaded != null ? row.replace_loaded : 1) as int) == 1,
+                identifier: (row.identifier ?: '').toString(),
+                serverPort: (row.server_port != null ? (row.server_port as int) : 1234)
+            ]
+        }
+    }
+
+    /**
+     * Upserts the singleton local LM Studio launcher configuration atomically into SQLite.
+     * Inputs: cfg (Map normalized launcher configuration fields).
+     * Output: Persisted Map<String, Object>.
+     */
+    Map<String, Object> saveLmStudioLaunchConfig(Map cfg) {
+        String now = Instant.now().toString()
+        String modelKey = (cfg?.modelKey ?: '').toString().trim()
+        int contextLength = (cfg?.contextLength != null && cfg.contextLength.toString().isInteger())
+            ? Integer.parseInt(cfg.contextLength.toString())
+            : 32768
+        String gpuOffload = (cfg?.gpuOffload ?: 'auto').toString().trim()
+        int parallel = (cfg?.parallel != null && cfg.parallel.toString().isInteger())
+            ? Integer.parseInt(cfg.parallel.toString())
+            : 1
+        int ttlSeconds = (cfg?.ttlSeconds != null && cfg.ttlSeconds.toString().isInteger())
+            ? Integer.parseInt(cfg.ttlSeconds.toString())
+            : 0
+        boolean speculativeDraftMtp = (Boolean.TRUE == cfg?.speculativeDraftMtp || cfg?.speculativeDraftMtp?.toString() == '1')
+        boolean replaceLoaded = (cfg?.replaceLoaded == null)
+            ? true
+            : (Boolean.TRUE == cfg.replaceLoaded || cfg.replaceLoaded.toString() == '1')
+        String identifier = (cfg?.identifier ?: '').toString().trim()
+        int serverPort = (cfg?.serverPort != null && cfg.serverPort.toString().isInteger())
+            ? Integer.parseInt(cfg.serverPort.toString())
+            : 1234
+
+        db.withTransaction { Sql sql ->
+            sql.execute('''
+                INSERT INTO lmstudio_launch_config (
+                    singleton, model_key, context_length, gpu_offload, parallel, ttl_seconds,
+                    speculative_draft_mtp, replace_loaded, identifier, server_port, updated_at
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(singleton) DO UPDATE SET
+                    model_key = excluded.model_key,
+                    context_length = excluded.context_length,
+                    gpu_offload = excluded.gpu_offload,
+                    parallel = excluded.parallel,
+                    ttl_seconds = excluded.ttl_seconds,
+                    speculative_draft_mtp = excluded.speculative_draft_mtp,
+                    replace_loaded = excluded.replace_loaded,
+                    identifier = excluded.identifier,
+                    server_port = excluded.server_port,
+                    updated_at = excluded.updated_at
+            ''', [
+                modelKey, contextLength, gpuOffload, parallel, ttlSeconds,
+                speculativeDraftMtp ? 1 : 0, replaceLoaded ? 1 : 0, identifier, serverPort, now
+            ])
+        }
+        return loadLmStudioLaunchConfig()
+    }
+
+    /**
      * Validates and deduplicates a list of model Maps (up to 100 per connection).
      * Inputs: rawModels (List<Map>).
      * Output: Validated List<Map>.

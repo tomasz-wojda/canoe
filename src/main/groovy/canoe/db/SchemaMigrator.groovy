@@ -217,6 +217,23 @@ class SchemaMigrator {
         ''')
         sql.execute('CREATE INDEX IF NOT EXISTS idx_telemetry_started ON request_telemetry(started_at DESC)')
         sql.execute('CREATE INDEX IF NOT EXISTS idx_telemetry_conn ON request_telemetry(connection_id, started_at DESC)')
+
+        // Singleton table persisting the user's preferred local LM Studio launcher options
+        sql.execute('''
+            CREATE TABLE IF NOT EXISTS lmstudio_launch_config (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                model_key TEXT NOT NULL DEFAULT '',
+                context_length INTEGER NOT NULL DEFAULT 32768,
+                gpu_offload TEXT NOT NULL DEFAULT 'auto',
+                parallel INTEGER NOT NULL DEFAULT 1,
+                ttl_seconds INTEGER NOT NULL DEFAULT 0,
+                speculative_draft_mtp INTEGER NOT NULL DEFAULT 0,
+                replace_loaded INTEGER NOT NULL DEFAULT 1,
+                identifier TEXT NOT NULL DEFAULT '',
+                server_port INTEGER NOT NULL DEFAULT 1234,
+                updated_at TEXT NOT NULL
+            )
+        ''')
     }
 
     /**
