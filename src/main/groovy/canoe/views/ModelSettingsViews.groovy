@@ -52,6 +52,15 @@ class ModelSettingsViews {
         boolean running = Boolean.TRUE == state.serverRunning
         List<Map> downloaded = (state.downloadedModels as List<Map>) ?: []
         List<Map> loaded = (state.loadedModels as List<Map>) ?: []
+        Map launchCfg = (state.launchConfig as Map) ?: [:]
+        String savedModelKey = (launchCfg.modelKey ?: '').toString()
+        int savedCtx = (launchCfg.contextLength != null ? (launchCfg.contextLength as int) : 32768)
+        String savedGpu = (launchCfg.gpuOffload ?: 'auto').toString()
+        int savedParallel = (launchCfg.parallel != null ? (launchCfg.parallel as int) : 1)
+        int savedTtl = (launchCfg.ttlSeconds != null ? (launchCfg.ttlSeconds as int) : 0)
+        String savedIdent = (launchCfg.identifier ?: '').toString()
+        boolean savedReplace = (launchCfg.replaceLoaded == null) ? true : (Boolean.TRUE == launchCfg.replaceLoaded)
+        boolean savedMtp = (Boolean.TRUE == launchCfg.speculativeDraftMtp)
 
         String statusTag = reachable
             ? "<span class=\"tag is-success is-light\">${LayoutViews.icon('check-circle')}&nbsp;HTTP Ready</span>"
@@ -88,12 +97,38 @@ class ModelSettingsViews {
             for (Map d : downloaded) {
                 String sizePart = d.sizeGb != null ? " (${d.sizeGb} GiB)" : ''
                 String quantPart = d.quantization ? " · ${d.quantization}" : ''
-                modelKeyControl << "<option value=\"${HtmlEscaper.esc(d.modelKey)}\">${HtmlEscaper.esc(d.displayName)}${HtmlEscaper.esc(quantPart)}${HtmlEscaper.esc(sizePart)}</option>"
+                String sel = (d.modelKey?.toString() == savedModelKey) ? ' selected' : ''
+                modelKeyControl << "<option value=\"${HtmlEscaper.esc(d.modelKey)}\"${sel}>${HtmlEscaper.esc(d.displayName)}${HtmlEscaper.esc(quantPart)}${HtmlEscaper.esc(sizePart)}</option>"
             }
             modelKeyControl << '</select></div>'
         } else {
-            modelKeyControl << '<input id="lms-model-key" class="input is-small" type="text" name="modelKey" placeholder="Enter LM Studio model key (e.g. qwen3-14b-instruct)">'
+            modelKeyControl << "<input id=\"lms-model-key\" class=\"input is-small\" type=\"text\" name=\"modelKey\" value=\"${HtmlEscaper.esc(savedModelKey)}\" placeholder=\"Enter LM Studio model key (e.g. qwen3-14b-instruct)\">"
         }
+
+        String ctxOpts = [8192, 16384, 32768, 65536, 131072].collect { int v ->
+            String lbl = String.format(Locale.US, '%,d', v)
+            "<option value=\"${v}\"${v == savedCtx ? ' selected' : ''}>${lbl}</option>"
+        }.join('')
+        String gpuOpts = [
+            ['auto', 'Automatic'],
+            ['max', 'Max (100% GPU)'],
+            ['0.75', '75% GPU'],
+            ['0.5', '50% GPU'],
+            ['off', 'CPU Only (off)']
+        ].collect { List<String> pair ->
+            "<option value=\"${pair[0]}\"${pair[0] == savedGpu ? ' selected' : ''}>${pair[1]}</option>"
+        }.join('')
+        String parOpts = [1, 2, 4].collect { int p ->
+            "<option value=\"${p}\"${p == savedParallel ? ' selected' : ''}>${p}</option>"
+        }.join('')
+        String ttlOpts = [
+            [0, 'Never auto-unload'],
+            [300, '5 minutes (300 s)'],
+            [900, '15 minutes (900 s)'],
+            [1800, '30 minutes (1800 s)']
+        ].collect { List pair ->
+            "<option value=\"${pair[0]}\"${(pair[0] as int) == savedTtl ? ' selected' : ''}>${pair[1]}</option>"
+        }.join('')
 
         String cliNotice = cliAvailable
             ? "<p class=\"meta mb-3\">CLI: <code>${HtmlEscaper.esc(state.cliPath)}</code> &middot; API: <code>${HtmlEscaper.esc(state.baseUrl ?: 'http://127.0.0.1:1234/v1')}</code></p>"
@@ -105,6 +140,7 @@ class ModelSettingsViews {
     <div class="level-right">
       ${statusTag}&nbsp;
       ${serverBtns}&nbsp;
+      <button type="button" class="button is-small is-link is-light" hx-get="/providers/editor?id=conn_lmstudio" hx-target="#provider-editor-slot" title="Edit local LM Studio endpoint URL, key, and models">${LayoutViews.icon('gear')}&nbsp;Configure Endpoint</button>&nbsp;
       <button type="button" class="button is-small is-light" hx-post="/lmstudio/refresh" hx-target="#lmstudio-panel" title="Rescan LM Studio models">${LayoutViews.icon('arrow-clockwise')}</button>
     </div>
   </div>
@@ -124,58 +160,40 @@ class ModelSettingsViews {
       <div class="column is-4">
         <label class="label is-small" for="lms-ctx">Context Length</label>
         <div class="select is-small is-fullwidth">
-          <select id="lms-ctx" name="contextLength">
-            <option value="8192">8,192</option>
-            <option value="16384">16,384</option>
-            <option value="32768" selected>32,768</option>
-            <option value="65536">65,536</option>
-            <option value="131072">131,072</option>
-          </select>
+          <select id="lms-ctx" name="contextLength">${ctxOpts}</select>
         </div>
       </div>
       <div class="column is-4">
         <label class="label is-small" for="lms-gpu">GPU Offload</label>
         <div class="select is-small is-fullwidth">
-          <select id="lms-gpu" name="gpuOffload">
-            <option value="auto" selected>Automatic</option>
-            <option value="max">Max (100% GPU)</option>
-            <option value="0.75">75% GPU</option>
-            <option value="0.5">50% GPU</option>
-            <option value="off">CPU Only (off)</option>
-          </select>
+          <select id="lms-gpu" name="gpuOffload">${gpuOpts}</select>
         </div>
       </div>
       <div class="column is-4">
         <label class="label is-small" for="lms-par">Parallel Slots</label>
         <div class="select is-small is-fullwidth">
-          <select id="lms-par" name="parallel">
-            <option value="1" selected>1</option>
-            <option value="2">2</option>
-            <option value="4">4</option>
-          </select>
+          <select id="lms-par" name="parallel">${parOpts}</select>
         </div>
       </div>
       <div class="column is-6">
         <label class="label is-small" for="lms-ttl">Idle Auto-Unload TTL</label>
         <div class="select is-small is-fullwidth">
-          <select id="lms-ttl" name="ttlSeconds">
-            <option value="0" selected>Never auto-unload</option>
-            <option value="300">5 minutes (300 s)</option>
-            <option value="900">15 minutes (900 s)</option>
-            <option value="1800">30 minutes (1800 s)</option>
-          </select>
+          <select id="lms-ttl" name="ttlSeconds">${ttlOpts}</select>
         </div>
       </div>
       <div class="column is-6">
         <label class="label is-small" for="lms-ident">Custom API Identifier (optional)</label>
-        <input id="lms-ident" class="input is-small" type="text" name="identifier" placeholder="Optional alias">
+        <input id="lms-ident" class="input is-small" type="text" name="identifier" value="${HtmlEscaper.esc(savedIdent)}" placeholder="Optional alias">
       </div>
       <div class="column is-12">
-        <label class="checkbox mr-4"><input type="checkbox" name="replaceLoaded" value="1" checked>&nbsp;Unload current models before loading</label>
-        <label class="checkbox"><input type="checkbox" name="speculativeDraftMtp" value="1">&nbsp;Enable Draft MTP speculative decoding</label>
+        <label class="checkbox mr-4"><input type="checkbox" name="replaceLoaded" value="1"${savedReplace ? ' checked' : ''}>&nbsp;Unload current models before loading</label>
+        <label class="checkbox"><input type="checkbox" name="speculativeDraftMtp" value="1"${savedMtp ? ' checked' : ''}>&nbsp;Enable Draft MTP speculative decoding</label>
       </div>
     </div>
     <div class="buttons mt-2">
+      <button type="button" class="button is-small is-light" hx-post="/lmstudio/config" hx-include="#lms-launch-form" hx-target="#lmstudio-panel" hx-swap="innerHTML">
+        ${LayoutViews.icon('save')}&nbsp;Save Launcher Config
+      </button>
       <button type="button" class="button is-small is-link is-light" ${cliAvailable ? '' : 'disabled'} hx-post="/lmstudio/load-plan" hx-include="#lms-launch-form" hx-target="#lmstudio-review-slot" hx-swap="innerHTML">
         ${LayoutViews.icon('calculator')}&nbsp;1. Estimate Resources (Plan)
       </button>
@@ -257,7 +275,10 @@ class ModelSettingsViews {
   <div class="level is-mobile mb-2">
     <div class="level-left"><h2 class="title is-5 mb-0">${LayoutViews.icon('key')}&nbsp;API Providers &amp; Keys</h2></div>
     <div class="level-right">
-      <button type="button" class="button is-small is-link" hx-get="/providers/editor?preset=google" hx-target="#provider-editor-slot">${LayoutViews.icon('plus-lg')}&nbsp;Add API Provider</button>
+      <div class="buttons are-small mb-0">
+        <button type="button" class="button is-light" hx-get="/providers/editor?preset=lmstudio_remote" hx-target="#provider-editor-slot">${LayoutViews.icon('hdd-network')}&nbsp;Add Remote LM Studio</button>
+        <button type="button" class="button is-link" hx-get="/providers/editor?preset=google" hx-target="#provider-editor-slot">${LayoutViews.icon('plus-lg')}&nbsp;Add API Provider</button>
+      </div>
     </div>
   </div>
   <p class="meta mb-3">API keys are stored exclusively in <code>.canoe/secrets/providers.secrets.json</code> with owner-only permissions — never in browser storage or SQLite.</p>

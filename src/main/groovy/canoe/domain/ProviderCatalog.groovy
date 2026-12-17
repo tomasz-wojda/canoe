@@ -30,6 +30,16 @@ class ProviderCatalog {
             suggestedModels: []
         ],
         [
+            key: 'lmstudio_remote',
+            kind: 'custom',
+            name: 'LM Studio (Remote)',
+            baseUrl: 'http://192.168.1.100:1234/v1',
+            protocol: 'openai-chat',
+            reasoningFormat: 'auto',
+            requiresApiKey: false,
+            suggestedModels: []
+        ],
+        [
             key: 'google',
             kind: 'catalog_provider',
             name: 'Google Gemini',

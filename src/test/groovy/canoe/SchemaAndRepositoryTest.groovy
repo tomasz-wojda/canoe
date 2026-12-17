@@ -165,6 +165,30 @@ class SchemaAndRepositoryTest {
             Assert.assertEquals(1, totals.requests)
             Assert.assertEquals(48L, totals.tokensIn)
             Assert.assertEquals(64L, totals.tokensOut)
+
+            // 8. Local LM Studio launcher config round-trip persistence
+            Map defaultCfg = providers.loadLmStudioLaunchConfig()
+            Assert.assertEquals(32768, defaultCfg.contextLength)
+            Map savedCfg = providers.saveLmStudioLaunchConfig([
+                modelKey: 'qwen3-14b-instruct',
+                contextLength: 65536,
+                gpuOffload: 'max',
+                parallel: 2,
+                ttlSeconds: 300,
+                speculativeDraftMtp: true,
+                replaceLoaded: false,
+                identifier: 'qwen-local',
+                serverPort: 1235
+            ])
+            Assert.assertEquals('qwen3-14b-instruct', savedCfg.modelKey)
+            Assert.assertEquals(65536, savedCfg.contextLength)
+            Assert.assertEquals('max', savedCfg.gpuOffload)
+            Assert.assertEquals(2, savedCfg.parallel)
+            Assert.assertEquals(300, savedCfg.ttlSeconds)
+            Assert.assertTrue(savedCfg.speculativeDraftMtp as boolean)
+            Assert.assertFalse(savedCfg.replaceLoaded as boolean)
+            Assert.assertEquals('qwen-local', savedCfg.identifier)
+            Assert.assertEquals(1235, savedCfg.serverPort)
         } finally {
             tempDir.deleteDir()
         }

@@ -46,6 +46,7 @@ class LmStudioController {
     void register(Javalin app) {
         app.post('/lmstudio/refresh') { Context ctx -> handleRefresh(ctx) }
         app.post('/lmstudio/server') { Context ctx -> handleServerControl(ctx) }
+        app.post('/lmstudio/config') { Context ctx -> handleSaveConfig(ctx) }
         app.post('/lmstudio/load-plan') { Context ctx -> handleLoadPlan(ctx) }
         app.post('/lmstudio/load') { Context ctx -> handleLoadExecute(ctx) }
         app.post('/lmstudio/unload') { Context ctx -> handleUnload(ctx) }
@@ -95,6 +96,27 @@ class LmStudioController {
         eventHub.broadcast('lms-panel', panelHtml)
         pageController.broadcastDashboard()
         pageController.broadcastNotice(res.ok as boolean, res.message?.toString() ?: 'LM Studio server updated.')
+        SecurityGuards.sendHtml(ctx, panelHtml)
+    }
+
+    /**
+     * Validates and saves local LM Studio launcher configuration options to SQLite.
+     * Inputs: ctx (Javalin Context with launch form parameters).
+     * Output: void.
+     */
+    void handleSaveConfig(Context ctx) {
+        Map<String, Object> params = extractLaunchParams(ctx)
+        String portRaw = (ctx.formParam('serverPort') ?: '1234').trim()
+        if (portRaw) {
+            params.serverPort = portRaw
+        }
+        // LmStudioLifecycleService.saveLaunchConfig validates bounds and persists to SQLite
+        lmStudioService.saveLaunchConfig(params)
+        Map<String, Object> state = lmStudioService.currentState()
+
+        String panelHtml = ModelSettingsViews.lmStudioPanel(state)
+        eventHub.broadcast('lms-panel', panelHtml)
+        pageController.broadcastNotice(true, 'Saved local LM Studio launcher configuration.')
         SecurityGuards.sendHtml(ctx, panelHtml)
     }
 
