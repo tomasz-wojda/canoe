@@ -102,6 +102,8 @@ code, pre {
 }
 
 .nav-tab {
+  /* Keep foreground and background contrast stable when switching tabs. */
+  transition: none;
   border: none;
   background: transparent;
   color: var(--cn-text);

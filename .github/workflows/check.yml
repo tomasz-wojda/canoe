@@ -15,32 +15,32 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check that local state stays out of Git
         shell: bash
         run: |
           for file in .canoe/secrets/providers.secrets.json .canoe/canoe.sqlite .gradle/foo build/canoe.classpath .vscode/settings.json repos/test; do
             git check-ignore -q "$file" || exit 1
           done
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '${{ matrix.java }}'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Test and package (POSIX)
         if: runner.os != 'Windows'
         run: ./gradlew check streamSoak installDist distZip --no-daemon
       - name: Test and package (Windows)
         if: runner.os == 'Windows'
         run: .\gradlew.bat check streamSoak installDist distZip --no-daemon
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
+          node-version: '24'
       - name: Install browser test driver
-        run: npm install --prefix build/browser --ignore-scripts --no-save --no-audit --no-fund playwright-core@1.58.2
-      - name: Test Chrome with isolated data and a loopback provider
+        run: npm install --prefix build/browser --ignore-scripts --no-save --no-audit --no-fund playwright-core@1.58.2 axe-core@4.10.3
+      - name: Check Chrome workflows and accessibility with isolated data
         run: node src/test/browser/smoke.cjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: tests-${{ matrix.os }}-${{ matrix.java }}
