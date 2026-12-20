@@ -49,12 +49,13 @@ class TelemetryRepository {
                 (req.modelId ?: 'local').toString(),
                 Provenance.UNAVAILABLE
             ])
+            pruneOldestInTx(sql, MAX_RETAINED_ROWS)
         }
         return reqId
     }
 
     /**
-     * Updates a request_telemetry row upon stream completion, cancellation, or failure and prunes excess history.
+     * Updates a request_telemetry row upon stream completion, cancellation, or failure.
      * Inputs: reqId (String), outcome (Map with state, tokensIn, tokensOut, cachedTokens, usageSource,
      *         ttftMs, durationMs, decodeTps, prefillTps, finishReason).
      * Output: void.
@@ -84,7 +85,6 @@ class TelemetryRepository {
                 outcome.finishReason?.toString(),
                 reqId
             ])
-            pruneOldestInTx(sql, MAX_RETAINED_ROWS)
         }
     }
 
@@ -97,7 +97,7 @@ class TelemetryRepository {
         int safeLimit = Math.max(1, Math.min(200, limit))
         return db.withSql { Sql sql ->
             return sql.rows(
-                'SELECT * FROM request_telemetry WHERE (? IS NULL OR profile_id = ?) ORDER BY started_at DESC LIMIT ?',
+                'SELECT * FROM request_telemetry WHERE (? IS NULL OR profile_id = ?) ORDER BY started_at DESC, rowid DESC LIMIT ?',
                 [profileId, profileId, safeLimit]
             ).collect { GroovyRowResult r -> new LinkedHashMap<String, Object>(r) }
         }
@@ -162,13 +162,14 @@ class TelemetryRepository {
      */
     private static void pruneOldestInTx(Sql sql, int keepMax) {
         GroovyRowResult cnt = sql.firstRow('SELECT COUNT(*) AS total FROM request_telemetry')
-        if (((cnt?.total ?: 0) as int) > keepMax) {
+        int excess = (cnt.total as int) - keepMax
+        if (excess > 0) {
+            // One FIFO across profiles. Insertion order also resolves equal timestamps.
             sql.execute('''
-                DELETE FROM request_telemetry
-                WHERE id NOT IN (
-                    SELECT id FROM request_telemetry WHERE (? IS NULL OR profile_id = ?) ORDER BY started_at DESC LIMIT ?
+                DELETE FROM request_telemetry WHERE rowid IN (
+                    SELECT rowid FROM request_telemetry ORDER BY rowid LIMIT ?
                 )
-            ''', [keepMax])
+            ''', [excess])
         }
     }
 }
