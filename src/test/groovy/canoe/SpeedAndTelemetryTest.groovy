@@ -20,6 +20,44 @@ import org.junit.Test
 
 class SpeedAndTelemetryTest {
 
+    @Test
+    void telemetryEvictsOnlyOldestRowsAtCapacityAcrossProfiles() {
+        File dir = Files.createTempDirectory('canoe-retention').toFile()
+        try {
+            SqliteDatabase db = new SqliteDatabase(new File(dir, 'canoe.sqlite'))
+            SchemaMigrator.migrateAndSeed(db)
+            TelemetryRepository repo = new TelemetryRepository(db)
+            int cap = TelemetryRepository.MAX_RETAINED_ROWS
+            db.withSql { sql ->
+                // Tied timestamps exercise FIFO ordering across two profiles.
+                sql.execute('''
+                    WITH RECURSIVE seq(n) AS (
+                        VALUES (1) UNION ALL SELECT n + 1 FROM seq WHERE n < ?
+                    )
+                    INSERT INTO request_telemetry
+                        (id, started_at, profile_id, connection_id, provider_name, protocol, model_id, state, usage_source)
+                    SELECT 'old_' || n, '2025-01-01T00:00:00Z', 'prof_' || (n % 2),
+                           'fixture', 'Test', 'openai-chat', 'test', 'done', 'unavailable' FROM seq
+                ''', [cap])
+            }
+            2.times {
+                String id = repo.recordStart([profileId: 'prof_0'])
+                assert repo.listRecent(1)[0].id == id
+                db.withSql { sql ->
+                    assert sql.firstRow('SELECT COUNT(*) AS n FROM request_telemetry').n == cap
+                }
+                repo.recordFinish(id, [state: 'done'])
+                assert repo.listRecent(1)[0].state == 'done'
+            }
+            db.withSql { sql ->
+                assert sql.firstRow('SELECT COUNT(*) AS n FROM request_telemetry').n == cap
+                assert sql.firstRow('SELECT id FROM request_telemetry ORDER BY rowid LIMIT 1').id == 'old_3'
+            }
+        } finally {
+            dir.deleteDir()
+        }
+    }
+
     /**
      * Verifies SpeedMath excludes TTFT prefill latency when decode window >= 250 ms,
      * HostHardwareProbe marks absent nvidia-smi as UNAVAILABLE (never 0), and SvgSparklines renders valid SVG.
