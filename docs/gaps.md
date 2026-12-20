@@ -9,7 +9,7 @@ The original review covered `b1bbdc5`. Phase 1 landed in `f8f93a3`. All ten find
 | 1. Privacy and repository safety | G01–G05 | Ignore checks, session and event isolation, provider selection and credential failure tests |
 | 2. Streaming reliability | G06–G09 | Stalled HTTP requests, interrupted frames, read bounds, forced SQLite failures, restart and retry |
 | 3. Functional coverage | G10, chat archive and restore, keyboard handling | Model rejection at submission, HTTP ownership and search tests, Chrome |
-| 4. Regression automation | JUnit, Chrome, [CI matrix](../.github/workflows/check.yml) | Local Windows runs passed. Hosted jobs have not run here. |
+| 4. Regression automation | JUnit, Chrome, [CI matrix](../.github/workflows/check.yml) | Local Windows runs passed. [All six jobs passed on 7d5d7c0](https://github.com/tomasz-wojda/canoe/actions/runs/50657947400). See [branch checks](https://github.com/tomasz-wojda/canoe/actions?query=branch%3Acodex%2Frelease-checks) for subsequent changes. |
 | 5. Packaging and onboarding | Pinned dependencies, executable POSIX launchers, [quickstart](quickstart.md) | ZIP distribution exercised on Windows. POSIX runs remain pending. |
 
 ## 2. Critical and high-priority gaps
@@ -43,18 +43,18 @@ git check-ignore -v .canoe/secrets/providers.secrets.json .canoe/canoe.sqlite .g
 | G07 | OpenAI Chat requires a finish reason or `[DONE]`. Responses requires `response.completed`. Anthropic requires `message_stop`. Invalid and truncated streams retain partial text with error status. | All three adapters reject premature EOF and malformed frames. The chat test checks persisted content and error code. |
 | G08 | [SseLineReader](../src/main/groovy/canoe/providers/SseLineReader.groovy) bounds each event while reading, before parsing JSON. Response accumulation and discovery also have limits. | Tests reject long unterminated lines, repeated data fields and oversized comments. A 100,000-event test checks Unicode and CRLF handling. The [heap-limited stream test](../src/test/groovy/canoe/StreamSoak.groovy) processed five million events in a 64 MiB JVM. |
 | G09 | Turn cleanup runs independently of message and telemetry persistence. User message, initial title and assistant placeholder commit together. Startup repairs interrupted rows under a workspace lock. | SQLite triggers reject inserts and updates. Tests verify rollback, no stuck turn, zero active streams and successful retry. Recovery runs twice to check repeatability. |
-| G10 | Disabled models are excluded from both the picker and submission. | An HTTP test submits a disabled ID directly and checks for zero persisted messages and zero upstream requests. |
+| G10 | Disabled models are excluded from both the picker and submission. Discovery preserves disabled entries and manual labels. | A regression test refreshes the model list. An HTTP test submits a disabled ID directly and checks for zero persisted messages and zero upstream requests. |
 
 ### Additional specification work
 
 - **FR-014** — Archived chats disappear from normal lists and full-text results. Restore preserves the conversation. The server checks ownership and blocks generation in archived chats.
 - **FR-028** — The vendor task checks the manifest in both directions and rejects protocol-relative CSS imports and URLs. Git preserves vendor bytes and POSIX script line endings.
-- **FR-029** — The [Chrome test](../src/test/browser/smoke.cjs) covers tab shortcuts, search focus, Shift+Enter, Ctrl+Enter, Enter, Escape, streaming, archive and restore. The test suite also checks contrast and typography. Full assistive-technology testing remains open.
+- **FR-029** — The [Chrome test](../src/test/browser/smoke.cjs) covers tab shortcuts, search focus, Shift+Enter, Ctrl+Enter, Enter, Escape, streaming, archive and restore. The suite checks contrast and typography and runs axe-core on the installed distribution. Full assistive-technology testing remains open.
 - **FR-010** — When a reply arrives before htmx has mounted the message targets, the browser can recover partial or final content from a profile-checked message route.
 
 ### Release checks beyond G01–G10
 
-Run the hosted OS and JDK matrix, validate intended live providers using non-sensitive prompts, and complete a long-duration workload on the target machine before broad deployment. A local mock process cannot verify paid endpoint behavior. No public hosting or multi-user access controls are provided.
+A packaged Windows smoke test verified an LM Studio reply and JSON export. A regression test covers the output-limit notice. Verify other intended providers with non-sensitive prompts and complete a long-duration workload on the target machine before broad deployment. A local mock process cannot verify paid endpoint behavior. No public hosting or multi-user access controls are provided.
 
 ## Summary (STE)
 

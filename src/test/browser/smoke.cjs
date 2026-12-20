@@ -12,9 +12,9 @@ async function smoke() {
   const dir = fs.mkdtempSync(path.resolve('build/browser/workspace-'))
   const env = {...process.env, CANOE_DATA_DIR: dir, CANOE_PORT: '0'}
   const win = process.platform === 'win32'
-  const command = win ? 'java' : './bin/canoe'
+  const command = win ? 'java' : './build/install/canoe/bin/canoe'
   const args = win ? ['--enable-native-access=ALL-UNNAMED', '-cp',
-    fs.readFileSync('build/canoe.classpath', 'utf8').trim(), 'canoe.server.CanoeMain'] : []
+    path.resolve('build/install/canoe/lib/*'), 'canoe.server.CanoeMain'] : []
   const app = spawn(command, [...args, 'start', '--no-open'], {env, stdio: 'inherit', windowsHide: true})
   let browser
   let turns = 0
@@ -32,12 +32,26 @@ async function smoke() {
     for (let i=0; i<300 && !fs.existsSync(record) && app.exitCode === null; i++) await delay(100)
     const {url, pid} = JSON.parse(fs.readFileSync(record, 'utf8'))
     assert.equal(pid, app.pid)
-    const cli = win ? ['cmd.exe', ['/d','/c','bin\\canoe.bat status']] : [command, ['status']]
+    const cli = win ? ['cmd.exe', ['/d','/c','bin\\canoe.bat status']] : ['./bin/canoe', ['status']]
     assert.match(execFileSync(...cli, {env, windowsHide:true, encoding:'utf8'}), /Canoe is running/)
     browser = await chromium.launch({channel:'chrome', headless:true})
     const page = await browser.newPage()
     page.setDefaultTimeout(8000)
     const errors = []
+    const violations = []
+    await page.addInitScript({path: require.resolve('../../../build/browser/node_modules/axe-core/axe.min.js')})
+    async function audit(view) {
+      await page.locator('#main-view:not(.htmx-settling)').waitFor()
+      const issues = await page.evaluate(async () => {
+        const report = await window.axe.run(document, {
+          runOnly: {type:'tag', values:['wcag2a','wcag2aa','wcag21a','wcag21aa']}
+        })
+        return report.violations.map(rule => ({
+          rule: rule.id, nodes: rule.nodes.map(n => n.target.join(' ')), why: rule.nodes[0].failureSummary
+        }))
+      })
+      if (issues.length) violations.push({view, issues})
+    }
     page.on('pageerror', err => errors.push(err.message))
     const result = await page.request.post(url + '/providers/save', {
       headers: {'X-Canoe':'1'}, form: {kind:'custom', name:'Browser fixture', protocol:'openai-chat',
@@ -48,6 +62,7 @@ async function smoke() {
     for (const [key, tab] of [['2','dashboard'], ['3','models'], ['1','chat']]) {
       await page.keyboard.press('Alt+' + key)
       await page.waitForURL(url + '/' + tab)
+      await audit(tab)
     }
     await page.keyboard.press('/')
     await page.locator('#chat-search:focus').waitFor()
@@ -57,6 +72,9 @@ async function smoke() {
     await model.selectOption(await model.locator('option[value$="::browser-model"]').getAttribute('value'))
     const input = page.locator('#chat-composer-input')
     await page.locator('#chat-stage:not(.htmx-settling) #chat-composer-form').waitFor()
+    await page.getByRole('button', {name:'Delete conversation', exact:true}).waitFor()
+    await page.getByRole('button', {name:'Stop', exact:true}).waitFor()
+    await audit('composer')
     await input.fill('Browser test')
     await input.press('Shift+Enter')
     assert.match(await input.inputValue(), /\n/)
@@ -82,6 +100,8 @@ async function smoke() {
     await page.getByRole('button',{name:'Archived chats'}).click()
     await page.locator('#chat-stage:not(.htmx-settling) button').filter({hasText:'Restore'}).click()
     await page.getByText('Browser delta complete', {exact:true}).waitFor()
+    await audit('transcript')
+    assert.deepEqual(violations, [])
     assert.equal(turns, 2)
     assert.deepEqual(errors, [])
     console.log('Browser smoke passed with Chrome ' + browser.version())
