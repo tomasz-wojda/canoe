@@ -12,28 +12,24 @@ import canoe.domain.ChatMessage
 import canoe.domain.Profile
 import canoe.domain.ValidationException
 import canoe.service.ChatService
-import canoe.service.ProfileService
 import canoe.views.ChatViews
 import canoe.views.LayoutViews
 import io.javalin.Javalin
 import io.javalin.http.Context
 
 class ChatController {
-    private final ProfileService profileService
     private final ChatService chatService
     private final PageController pageController
 
     /**
-     * Constructs ChatController over ProfileService, ChatService, and PageController.
-     * Inputs: profileService (ProfileService), chatService (ChatService), pageController (PageController).
+     * Constructs ChatController over ChatService, and PageController.
+     * Inputs: chatService (ChatService), pageController (PageController).
      * Output: ChatController instance.
      */
     ChatController(
-        ProfileService profileService,
         ChatService chatService,
         PageController pageController
     ) {
-        this.profileService = profileService
         this.chatService = chatService
         this.pageController = pageController
     }
@@ -64,14 +60,14 @@ class ChatController {
      * Output: void.
      */
     void handleCreateChat(Context ctx) {
-        // ProfileService.activeProfile returns the currently active Profile
-        Profile active = profileService.activeProfile()
+        // ProfileSession.active returns the currently active Profile
+        Profile active = ProfileSession.active(ctx)
         String projectId = ctx.formParam('projectId')?.trim() ?: null
         // ChatService.createChat validates profile/project ownership and inserts the chat row
         Chat created = chatService.createChat(active.id, projectId)
         ctx.header('HX-Push-Url', "/chat?chatId=${created.id}")
         // PageController.broadcastSidebar updates #sidebar-chats across connected tabs
-        pageController.broadcastSidebar(created.id)
+        pageController.broadcastSidebar(active, created.id)
         // SecurityGuards.sendHtml returns the newly created conversation stage
         SecurityGuards.sendHtml(ctx, pageController.renderChatStage(active, created))
     }
@@ -82,7 +78,7 @@ class ChatController {
      * Output: void.
      */
     void handleSearchChats(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         String query = ctx.queryParam('q') ?: ''
         // ChatService.searchChats runs prefix-quoted FTS5 matching restricted to active.id
         List<Chat> matched = chatService.searchChats(active.id, query)
@@ -98,7 +94,7 @@ class ChatController {
      * Output: void.
      */
     void handleGetChat(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Chat chat = requireOwnedChat(active, ctx.pathParam('chatId'))
         SecurityGuards.sendHtml(ctx, pageController.renderChatStage(active, chat))
     }
@@ -110,7 +106,7 @@ class ChatController {
      * Output: void.
      */
     void handlePostMessage(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Chat chat = requireOwnedChat(active, ctx.pathParam('chatId'))
 
         // ChatService.submitTurn persists turns and spawns the virtual-thread SSE streaming worker
@@ -121,7 +117,7 @@ class ChatController {
             ctx.formParam('thinkingEffort'),
             { ChatMessage m -> ChatViews.assistantBodyHtml(m) },
             { ChatMessage m, boolean streaming -> ChatViews.assistantMetaHtml(m, streaming) },
-            { -> pageController.broadcastChromeAndDashboard(chat.id) }
+            { -> pageController.broadcastChromeAndDashboard(active, chat.id) }
         )
 
         ChatMessage userMsg = (ChatMessage) turn.userMessage
@@ -137,7 +133,7 @@ class ChatController {
      * Output: void.
      */
     void handleStopChat(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Chat chat = requireOwnedChat(active, ctx.pathParam('chatId'))
         // ChatService.stopTurn flips the AtomicBoolean abort flag watched by SseLineReader
         boolean stopped = chatService.stopTurn(chat.id)
@@ -152,11 +148,11 @@ class ChatController {
      * Output: void.
      */
     void handleRenameChat(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Chat chat = requireOwnedChat(active, ctx.pathParam('chatId'))
         // ChatService.renameChat updates SQLite and FTS5 title rows
         Chat updated = chatService.renameChat(chat.id, ctx.formParam('title'))
-        pageController.broadcastSidebar(updated.id)
+        pageController.broadcastSidebar(active, updated.id)
         SecurityGuards.sendHtml(ctx, pageController.renderChatStage(active, updated))
     }
 
@@ -166,13 +162,13 @@ class ChatController {
      * Output: void.
      */
     void handlePinChat(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Chat chat = requireOwnedChat(active, ctx.pathParam('chatId'))
         boolean pinned = (ctx.formParam('pinned') == '1' || ctx.formParam('pinned') == 'true')
         // ChatService.pinChat toggles chats.pinned
         Chat updated = chatService.pinChat(chat.id, pinned)
-        String sidebarHtml = pageController.renderSidebarForActiveProfile(updated.id)
-        pageController.broadcastSidebar(updated.id)
+        String sidebarHtml = pageController.renderSidebarForActiveProfile(active, updated.id)
+        pageController.broadcastSidebar(active, updated.id)
         SecurityGuards.sendHtml(ctx, sidebarHtml)
     }
 
@@ -183,13 +179,13 @@ class ChatController {
      * Output: void.
      */
     void handleMoveChat(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Chat chat = requireOwnedChat(active, ctx.pathParam('chatId'))
         String targetProjectId = ctx.formParam('projectId')?.trim() ?: null
         // ChatService.moveChat validates target project ownership and updates chats.project_id
         Chat moved = chatService.moveChat(chat.id, targetProjectId)
-        pageController.broadcastSidebar(moved.id)
-        pageController.broadcastNotice(
+        pageController.broadcastSidebar(active, moved.id)
+        pageController.broadcastNotice(ctx,
             true,
             moved.isQuickChat() ? 'Moved conversation to Quick Chats.' : 'Moved conversation into project.'
         )
@@ -202,14 +198,14 @@ class ChatController {
      * Output: void.
      */
     void handleBranchChat(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Chat chat = requireOwnedChat(active, ctx.pathParam('chatId'))
         String messageId = ctx.formParam('messageId')?.trim()
         // ChatService.branchChat copies history turns <= pivot seq into a new Chat
         Chat branched = chatService.branchChat(chat.id, messageId)
         ctx.header('HX-Push-Url', "/chat?chatId=${branched.id}")
-        pageController.broadcastSidebar(branched.id)
-        pageController.broadcastNotice(true, "Created branched chat '${branched.title}'.")
+        pageController.broadcastSidebar(active, branched.id)
+        pageController.broadcastNotice(ctx, true, "Created branched chat '${branched.title}'.")
         SecurityGuards.sendHtml(ctx, pageController.renderChatStage(active, branched))
     }
 
@@ -219,7 +215,7 @@ class ChatController {
      * Output: void.
      */
     void handleExportChat(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Chat chat = requireOwnedChat(active, ctx.pathParam('chatId'))
         String fmt = (ctx.queryParam('format') ?: 'md').trim().toLowerCase(Locale.ROOT)
         if (fmt == 'json') {
@@ -241,13 +237,13 @@ class ChatController {
      * Output: void.
      */
     void handleDeleteChat(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Chat chat = requireOwnedChat(active, ctx.pathParam('chatId'))
         // ChatService.deleteChat cancels active streams and removes chat + FTS5 rows
         chatService.deleteChat(chat.id)
-        pageController.broadcastSidebar(null)
-        pageController.broadcastNotice(true, "Deleted conversation '${chat.title}'.")
-        SecurityGuards.sendHtml(ctx, pageController.renderChatTabFragment(null))
+        pageController.broadcastSidebar(active, null)
+        pageController.broadcastNotice(ctx, true, "Deleted conversation '${chat.title}'.")
+        SecurityGuards.sendHtml(ctx, pageController.renderChatTabFragment(active, null))
     }
 
     /**

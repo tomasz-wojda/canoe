@@ -1,0 +1,14 @@
+# Local user data, provider secrets, databases and logs
+/.canoe/
+**/providers.secrets.json
+**/.providers.secrets.json.*.tmp
+*.sqlite
+*.sqlite-*
+*.log
+
+# Gradle and local workspace files
+/.gradle/
+/build/
+/.vscode/
+/.idea/
+/repos/

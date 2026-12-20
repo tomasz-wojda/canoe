@@ -74,15 +74,19 @@ class ProviderService {
      * Output: List<Map<String, Object>> model options with composite 'ref' ('<connId>::<modelId>').
      */
     List<Map<String, Object>> listSelectableModels(List<Map> liveLmStudioModels = []) {
-        List<ProviderConnection> connections = listConnections().findAll { ProviderConnection c -> c.enabled }
+        return modelsForConnections(listConnections().findAll { it.enabled }, liveLmStudioModels)
+    }
+
+    // Render and submit against the same selection rules and provider snapshot.
+    static List<Map<String, Object>> modelsForConnections(List<ProviderConnection> connections, List<Map> liveLmStudioModels) {
         List<Map<String, Object>> options = []
         Set<String> seenRefs = new HashSet<>()
 
         for (ProviderConnection conn : connections) {
-            if (conn.kind == 'local_lmstudio' && liveLmStudioModels) {
+            if (conn.id == 'conn_lmstudio' && conn.kind == 'local_lmstudio' && liveLmStudioModels) {
                 for (Map live : liveLmStudioModels) {
                     String mid = (live.identifier ?: live.id ?: live.modelKey ?: '').toString().trim()
-                    if (!mid) {
+                    if (!mid || conn.models?.any { it.id == mid && it.enabled == false }) {
                         continue
                     }
                     String ref = "${conn.id}::${mid}"
@@ -154,7 +158,7 @@ class ProviderService {
      * Inputs: form (Map connection fields, apiKey, clearKey, models, expectedRevision).
      * Output: Saved ProviderConnection.
      */
-    ProviderConnection saveConnection(Map form) {
+    synchronized ProviderConnection saveConnection(Map form) {
         String existingId = form.id?.toString()?.trim() ?: null
         // Ids.newId('conn') generates a conn_<12hex> identifier when creating a new connection
         String targetId = existingId ?: Ids.newId('conn')
@@ -179,27 +183,34 @@ class ProviderService {
             ? Integer.parseInt(form.ifRevision.toString())
             : null
 
-        ProviderConnection saved = providerRepo.saveConnection([
-            id: targetId,
-            kind: kind,
-            providerKey: providerKey,
-            name: name,
-            baseUrl: baseUrl,
-            protocol: protocol,
-            reasoningFormat: reasoningFormat,
-            enabled: form.enabled == null ? true : (form.enabled as boolean)
-        ], models, expectedRev, secretVault)
+        ProviderConnection previous = findConnection(existingId)
+        if (existingId && !previous) throw new ValidationException('Provider connection not found.')
 
-        if (clearKey || effectiveKey.isEmpty()) {
-            // SecretVault.removeKey deletes stored key when cleared or invalidated by baseUrl change
-            secretVault.removeKey(saved.id)
-        } else {
-            // SecretVault.putKey writes secret atomically with owner-only permissions
-            secretVault.putKey(saved.id, effectiveKey)
+        // Stage a fresh entry before publishing its reference. A crash can leave an
+        // unreachable entry, but cannot associate a key with the wrong destination.
+        String ref = effectiveKey ? previous?.credentialRef : null
+        if (effectiveKey && (submittedKey || !ref)) {
+            ref = 'key_' + UUID.randomUUID().toString()
+            secretVault.putKey(ref, effectiveKey)
+        }
+        ProviderConnection saved
+        try {
+            saved = providerRepo.saveConnection([
+                id: targetId, kind: kind, providerKey: providerKey, name: name,
+                baseUrl: baseUrl, protocol: protocol, reasoningFormat: reasoningFormat,
+                credentialRef: ref, enabled: form.enabled == null ? true : (form.enabled as boolean)
+            ], models, expectedRev, secretVault)
+        } finally {
+            // Re-read the committed pointer even if the post-commit read failed.
+            String committed = findConnection(targetId)?.credentialRef
+            if (ref && ref != committed) secretVault.removeKey(ref)
+            if (previous?.credentialRef && previous.credentialRef != committed) {
+                secretVault.removeKey(previous.credentialRef)
+            }
         }
 
         auditRepo?.append('provider.save', saved.id, true, "Saved connection '${saved.name}' (${saved.protocol}, ${saved.models.size()} models)")
-        return providerRepo.findById(saved.id, secretVault)
+        return saved
     }
 
     /**
@@ -212,7 +223,7 @@ class ProviderService {
         if (conn == null) {
             throw new ValidationException('Provider connection not found.')
         }
-        String key = secretVault.getKey(conn.id)
+        String key = secretVault.getKey(conn.credentialRef)
         Map<String, Object> result = gateway.testConnection(conn, key)
         providerRepo.updateHealth(conn.id, result.status.toString(), result.message.toString())
         if (result.ok && conn.kind == 'local_lmstudio' && result.models instanceof List && !((List) result.models).isEmpty()) {
@@ -227,9 +238,10 @@ class ProviderService {
      * Inputs: connectionId (String).
      * Output: void.
      */
-    void deleteConnection(String connectionId) {
+    synchronized void deleteConnection(String connectionId) {
+        String ref = findConnection(connectionId)?.credentialRef
         providerRepo.delete(connectionId)
-        secretVault.removeKey(connectionId)
+        secretVault.removeKey(ref)
         auditRepo?.append('provider.delete', connectionId, true, 'Removed provider connection and associated secret')
     }
 
@@ -260,6 +272,6 @@ class ProviderService {
             return ''
         }
         boolean sameDestination = (existing.baseUrl == newBaseUrl) && (existing.protocol == newProtocol)
-        return sameDestination ? secretVault.getKey(existingId) : ''
+        return sameDestination ? secretVault.getKey(existing.credentialRef) : ''
     }
 }

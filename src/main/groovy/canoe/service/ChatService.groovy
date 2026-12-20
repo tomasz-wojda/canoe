@@ -217,8 +217,7 @@ class ChatService {
 
     /**
      * Resolves the effective (ProviderConnection, modelId, contextMax) tuple for a Chat turn
-     * using the 4-tier hierarchy: (1) explicit turn/chat override -> (2) Project override ->
-     * (3) Profile default -> (4) first loaded LM Studio model or first enabled model.
+     * using the first configured selection. A stale selection blocks sending.
      * Inputs: profile (Profile), project (Project nullable), chat (Chat), overrideModelRef (String nullable).
      * Output: Map with connection (ProviderConnection), modelId (String), contextMax (Integer nullable), modelRef (String).
      */
@@ -228,62 +227,18 @@ class ChatService {
         Chat chat,
         String overrideModelRef = null
     ) {
-        List<Map> loadedLms = (lmStudioService?.currentState()?.loadedModels as List<Map>) ?: []
-        // ProviderService.listSelectableModels aggregates all enabled local & cloud models
-        List<Map<String, Object>> selectable = providerService.listSelectableModels(loadedLms)
+        String ref = overrideModelRef?.trim() ?: chat?.modelRef()
+        if (!ref && project?.connectionId) ref = project.connectionId + '::' + project.modelId
+        if (!ref && profile?.defaultConnectionId) ref = profile.defaultConnectionId + '::' + profile.defaultModelId
+        if (!ref) return [:]
 
-        List<Map<String, String>> candidates = []
-        if (overrideModelRef?.trim()) {
-            // ProfileService.parseModelRef splits '<connId>::<modelId>'
-            candidates << ProfileService.parseModelRef(overrideModelRef)
-        }
-        if (chat?.connectionId && chat?.modelId) {
-            candidates << [connectionId: chat.connectionId, modelId: chat.modelId]
-        }
-        if (project?.connectionId && project?.modelId) {
-            candidates << [connectionId: project.connectionId, modelId: project.modelId]
-        }
-        if (profile?.defaultConnectionId && profile?.defaultModelId) {
-            candidates << [connectionId: profile.defaultConnectionId, modelId: profile.defaultModelId]
-        }
-
-        for (Map<String, String> c : candidates) {
-            if (!c.connectionId || !c.modelId) {
-                continue
-            }
-            ProviderConnection conn = providerService.findConnection(c.connectionId)
-            if (conn != null && conn.enabled) {
-                Map opt = selectable.find { it.connectionId == conn.id && it.modelId == c.modelId }
-                return [
-                    connection: conn,
-                    modelId: c.modelId,
-                    contextMax: opt?.contextMax as Integer,
-                    modelRef: "${conn.id}::${c.modelId}"
-                ]
-            }
-        }
-
-        if (!selectable.isEmpty()) {
-            Map first = selectable[0]
-            ProviderConnection conn = providerService.findConnection(first.connectionId.toString())
-            if (conn != null) {
-                return [
-                    connection: conn,
-                    modelId: first.modelId.toString(),
-                    contextMax: first.contextMax as Integer,
-                    modelRef: first.ref.toString()
-                ]
-            }
-        }
-
-        // Ultimate fallback: seeded LM Studio local connection with placeholder 'local' model ID
-        ProviderConnection lmsConn = providerService.findConnection('conn_lmstudio')
-        return [
-            connection: lmsConn,
-            modelId: 'local',
-            contextMax: null,
-            modelRef: lmsConn ? "${lmsConn.id}::local" : ''
-        ]
+        Map selected = ProfileService.parseModelRef(ref)
+        ProviderConnection conn = providerService.findConnection(selected.connectionId)
+        if (!conn?.enabled) return [:]
+        List<Map> loaded = (lmStudioService?.currentState()?.loadedModels as List<Map>) ?: []
+        Map option = ProviderService.modelsForConnections([conn], loaded).find { it.ref == ref }
+        if (!option) return [:]
+        return [connection: conn, modelId: option.modelId, contextMax: option.contextMax, modelRef: ref]
     }
 
     /**
@@ -343,7 +298,12 @@ class ChatService {
             Map target = resolveModelTarget(profile, project, chat, modelRefOverride)
             ProviderConnection conn = (ProviderConnection) target.connection
             if (conn == null) {
-                throw new ValidationException('No model provider connection is configured.')
+                throw new ValidationException('Select an available model before sending. No message was sent.')
+            }
+            // Snapshot the matching credential before writing the turn or starting a worker.
+            String apiKey = secretVault.getKey(conn.credentialRef)
+            if (conn.credentialRef && !apiKey && (conn.apiKeySet || conn.credentialRef != conn.id)) {
+                throw new ValidationException('Provider credentials changed. Reload the model settings before sending.')
             }
             String modelId = target.modelId.toString()
             Integer contextMax = target.contextMax as Integer
@@ -399,13 +359,13 @@ class ChatService {
                 protocol: conn.protocol,
                 modelId: modelId
             ])
-            telemetryCollector?.onTurnStarted(conn.name, modelId, contextMax)
+            telemetryCollector?.forProfile(chat.profileId)?.onTurnStarted(conn.name, modelId, contextMax)
             onChromeRefresh?.call()
 
             // Launch non-blocking JDK virtual thread for upstream SSE consumption
             Thread.startVirtualThread {
                 runStreamingWorker(
-                    chat, project, conn, modelId, contextMax, thinking,
+                    chat, project, conn, apiKey, modelId, contextMax, thinking,
                     promptPack.systemPrompt.toString(), wireHistory, userText,
                     assistantMsg, reqTelemetryId, abortFlag, doneLatch,
                     renderBodyHtml, renderMetaHtml, onChromeRefresh
@@ -544,6 +504,7 @@ class ChatService {
         Chat chat,
         Project project,
         ProviderConnection conn,
+        String apiKey,
         String modelId,
         Integer contextMax,
         String thinking,
@@ -575,8 +536,7 @@ class ChatService {
         String errorCode = null
         String errorMessage = null
 
-        StreamCoalescer coalescer = new StreamCoalescer(eventHub, assistantPlaceholder.id)
-        String apiKey = secretVault.getKey(conn.id)
+        StreamCoalescer coalescer = new StreamCoalescer(eventHub, chat.profileId, assistantPlaceholder.id)
 
         try {
             Map reqPayload = [
@@ -597,7 +557,7 @@ class ChatService {
                     if (firstTokenAt == null) firstTokenAt = now
                     if (reasoningStartedAt == null) reasoningStartedAt = now
                     reasoningBuf << frame.text
-                    telemetryCollector?.onTurnProgress('thinking', null, Provenance.ESTIMATED)
+                    telemetryCollector?.forProfile(chat.profileId)?.onTurnProgress('thinking', null, Provenance.ESTIMATED)
                 } else if (frame.kind == LlmStreamFrame.DELTA) {
                     if (firstTokenAt == null) firstTokenAt = now
                     if (reasoningStartedAt != null && reasoningDurationMs == null) {
@@ -607,7 +567,7 @@ class ChatService {
 
                     int estOut = SpeedMath.estimateTokens(reasoningBuf.toString() + contentBuf.toString())
                     Double liveTps = SpeedMath.computeDecodeTps(estOut, now - startedAt, firstTokenAt - startedAt)
-                    telemetryCollector?.onTurnProgress('generating', liveTps, Provenance.ESTIMATED)
+                    telemetryCollector?.forProfile(chat.profileId)?.onTurnProgress('generating', liveTps, Provenance.ESTIMATED)
                 } else if (frame.kind == LlmStreamFrame.DONE) {
                     reportedIn = frame.tokensIn ?: reportedIn
                     reportedOut = frame.tokensOut ?: reportedOut
@@ -689,7 +649,7 @@ class ChatService {
 
             ChatMessage savedMsg = chatRepo.finalizeAssistantMessage(assistantPlaceholder.id, outcome)
             telemetryRepo.recordFinish(reqTelemetryId, outcome)
-            telemetryCollector?.onTurnFinished(outcome)
+            telemetryCollector?.forProfile(chat.profileId)?.onTurnFinished(outcome)
 
             activeAborts.remove(chat.id, abortFlag)
             doneLatch.countDown()

@@ -14,6 +14,7 @@ class ProviderConnection {
     String protocol = 'openai-chat'
     String reasoningFormat = 'auto'
     boolean enabled = true
+    String credentialRef // Opaque vault entry ID, never a secret
     boolean apiKeySet = false
     String lastCheckStatus = 'unknown'
     String lastCheckMessage = ''
@@ -41,6 +42,7 @@ class ProviderConnection {
             protocol: (row.protocol ?: 'openai-chat').toString(),
             reasoningFormat: (row.reasoning_format ?: 'auto').toString(),
             enabled: ((row.enabled != null ? row.enabled : 1) as int) == 1,
+            credentialRef: row.containsKey("credential_ref") ? row.credential_ref : null,
             apiKeySet: hasKey,
             lastCheckStatus: (row.last_check_status ?: 'unknown').toString(),
             lastCheckMessage: (row.last_check_message ?: '').toString(),

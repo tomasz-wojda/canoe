@@ -72,6 +72,7 @@ class CanoeServerContractAndPerfTest {
         port = server.port()
 
         client = HttpClient.newBuilder()
+            .cookieHandler(new java.net.CookieManager())
             .connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NEVER)
             .build()
@@ -89,6 +90,133 @@ class CanoeServerContractAndPerfTest {
         if (tempRoot != null && tempRoot.exists()) {
             tempRoot.deleteDir()
         }
+    }
+
+    /** Open an SSE stream and collect frames through a known, ordered marker. */
+    private Map watchEvents(HttpClient browser, String marker) {
+        HttpRequest req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/events"))
+            .header('Accept', 'text/event-stream').timeout(Duration.ofSeconds(5)).build()
+        InputStream input = browser.send(req, HttpResponse.BodyHandlers.ofInputStream()).body()
+        def received = new java.util.concurrent.CompletableFuture<String>()
+        Thread.startVirtualThread {
+            try {
+                input.withReader('UTF-8') { reader ->
+                    StringBuilder frames = new StringBuilder()
+                    String line
+                    while ((line = reader.readLine()) != null) {
+                        frames.append(line).append('\n')
+                        if (line.contains(marker)) {
+                            received.complete(frames.toString())
+                            return
+                        }
+                    }
+                }
+            } catch (Exception err) {
+                received.completeExceptionally(err)
+            }
+        }
+        return [input: input, received: received]
+    }
+
+    /** Exercise live routing across a switch without reconnecting either browser. */
+    @Test
+    void testBrowserSessionsAndProfileEvents() {
+        HttpClient first = client
+        HttpClient second = HttpClient.newBuilder().cookieHandler(new java.net.CookieManager()).build()
+        assert sendGet('/healthz').body().contains('prof_default')
+        Map a = watchEvents(first, 'endFirstMarker')
+        client = second
+        assert sendGet('/healthz').body().contains('prof_default')
+        Map b = watchEvents(second, 'endSecondMarker')
+        try {
+            assert sendFormPost('/profiles', [name: 'Second']).statusCode() == 200
+            String id = new JsonSlurper().parseText(sendGet('/healthz').body()).active_profile_id
+            assert id != 'prof_default'
+            assert sendFormPost('/projects', [name: 'privateSecondProject']).statusCode() == 200
+            String chatId = extractChatId(sendFormPost('/chats', [:]))
+            new canoe.events.StreamCoalescer(server.eventHub, id, 'msg_test')
+                .flushFinal('privateSecondReply', 'privateSecondMeta')
+
+            client = first
+            assert sendGet('/healthz').body().contains('prof_default')
+            assert sendGet("/chats/$chatId").statusCode() == 400
+            assert !sendGet('/chat').body().contains('privateSecondProject')
+            assert sendFormPost('/projects', [name: 'privateFirstProject']).statusCode() == 200
+            server.eventHub.broadcast('prof_default', 'notice', 'endFirstMarker')
+            server.eventHub.broadcast(id, 'notice', 'endSecondMarker')
+            String firstFrames = a.received.get(5, TimeUnit.SECONDS)
+            String secondFrames = b.received.get(5, TimeUnit.SECONDS)
+            assert firstFrames.contains('privateFirstProject')
+            assert !firstFrames.contains('privateSecond')
+            assert secondFrames.contains('privateSecondReply')
+            assert secondFrames.contains('privateSecondProject')
+            assert !secondFrames.contains('privateFirstProject')
+            assert !secondFrames.contains('Conversation not found')
+            client = second
+            assert sendGet('/healthz').body().contains(id)
+            assert sendFormPost('/profiles/switch', [profileId: 'prof_default']).statusCode() == 200
+            assert sendGet('/chat').body().contains('privateFirstProject')
+        } finally {
+            a.input.close()
+            b.input.close()
+            client = first
+            second.close()
+        }
+    }
+
+    /** Deleted chat targets must block inherited cloud defaults until a new explicit choice. */
+    @Test
+    void testDeletedChatProviderBlocksCloudDefault() {
+        def saved = sendFormPost('/providers/save', [
+            kind: 'custom', name: 'Cloud default', baseUrl: "http://127.0.0.1:$mockLlmPort/v1",
+            protocol: 'openai-chat', manualModelId: 'default-model'
+        ])
+        assert saved.statusCode() == 200
+        String cid = (saved.body() =~ /\/providers\/(conn_[a-f0-9]+)\/test/)[0][1]
+        assert sendFormPost('/profiles/prof_default/update', [name: 'Default',
+            defaultModelRef: cid + '::default-model', ifRevision: '1']).statusCode() == 200
+        def second = sendFormPost('/providers/save', [
+            kind: 'custom', name: 'Selected endpoint', baseUrl: "http://127.0.0.1:$mockLlmPort/v1",
+            protocol: 'openai-chat', manualModelId: 'other-model'
+        ])
+        assert second.statusCode() == 200
+        String other = (second.body() =~ /\/providers\/(conn_[a-f0-9]+)\/test/).findAll()
+            .collect { it[1] }.find { it != cid }
+        assert other
+        String chatId = extractChatId(sendFormPost('/chats', [:]))
+        assert sendFormPost("/chats/$chatId/messages", [content: 'approved', modelRef: other + '::other-model']).statusCode() == 200
+        assert server.awaitChatCompletion(chatId, 5000L)
+        assert sendFormPost("/providers/$other/delete", [:]).statusCode() == 200
+        assert sendFormPost("/chats/$chatId/messages", [content: 'blocked']).statusCode() == 400
+        assert capturedUpstreamRequests.size() == 1
+        assert sendFormPost("/chats/$chatId/messages", [content: 'approved again', modelRef: cid + '::default-model']).statusCode() == 200
+        assert server.awaitChatCompletion(chatId, 5000L)
+        assert capturedUpstreamRequests*.body*.model == ['other-model', 'default-model']
+    }
+
+    /** A reachable mock cloud model must never receive an unselected or stale turn. */
+    @Test
+    void testNoImplicitModelFallbackAndDashboardIsolation() {
+        def saved = sendFormPost('/providers/save', [
+            kind: 'catalog_provider', providerKey: 'moonshotai', name: 'Cloud',
+            baseUrl: "http://127.0.0.1:$mockLlmPort/v1", protocol: 'openai-chat',
+            apiKey: TEST_SECRET, manualModelId: 'privateModel'
+        ])
+        assert saved.statusCode() == 200
+        String cid = (saved.body() =~ /\/providers\/(conn_[a-f0-9]+)\/test/)[0][1]
+        String chatId = extractChatId(sendFormPost('/chats', [:]))
+        assert sendGet("/chats/$chatId").body().contains('selected disabled>Select an available model')
+        for (String ref : ['', 'invalid', 'conn_missing::local', cid + '::unknown']) {
+            assert sendFormPost("/chats/$chatId/messages", [content: 'blockedTurn', modelRef: ref]).statusCode() == 400
+        }
+        assert !sendGet("/chats/$chatId").body().contains('blockedTurn')
+        assert capturedUpstreamRequests.empty
+        assert sendFormPost("/chats/$chatId/messages", [content: 'approved', modelRef: cid + '::privateModel']).statusCode() == 200
+        assert server.awaitChatCompletion(chatId, 5000L)
+        assert capturedUpstreamRequests.size() == 1
+        assert sendGet('/dashboard').body().contains('privateModel')
+        assert sendFormPost('/profiles', [name: 'Other']).statusCode() == 200
+        assert !sendGet('/dashboard').body().contains('privateModel')
     }
 
     /**

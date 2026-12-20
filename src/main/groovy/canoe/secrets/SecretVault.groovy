@@ -60,18 +60,20 @@ class SecretVault {
 
     /**
      * Persists the in-memory credential map atomically with owner-only permissions.
-     * Inputs: none (caller holds monitor lock).
+     * Inputs: next vault contents (caller holds monitor lock).
      * Output: void.
      */
-    private void persistToDisk() {
+    private void persistToDisk(Map<String, String> next) {
         Map payload = [
             version: 1,
-            keys: new LinkedHashMap<String, String>(keysByConnection)
+            keys: next
         ]
         // JsonOutput.prettyPrint(JsonOutput.toJson(Object)) serializes a Map into formatted JSON
         String jsonText = JsonOutput.prettyPrint(JsonOutput.toJson(payload)) + '\n'
         // AtomicFiles.writeAtomic writes temp file, sets owner-only ACL/0600, and atomically renames
         AtomicFiles.writeAtomic(vaultFile, jsonText, true)
+        keysByConnection.clear()
+        keysByConnection.putAll(next)
     }
 
     /**
@@ -117,8 +119,9 @@ class SecretVault {
         if (trimmed.length() > 4096 || trimmed.contains('\r') || trimmed.contains('\n')) {
             throw new ValidationException('The API key contains invalid newline characters or exceeds 4096 bytes.')
         }
-        keysByConnection[connectionId] = trimmed
-        persistToDisk()
+        Map next = new LinkedHashMap(keysByConnection)
+        next[connectionId] = trimmed
+        persistToDisk(next)
     }
 
     /**
@@ -130,8 +133,10 @@ class SecretVault {
         if (!connectionId) {
             return
         }
-        if (keysByConnection.remove(connectionId) != null) {
-            persistToDisk()
+        if (keysByConnection.containsKey(connectionId)) {
+            Map next = new LinkedHashMap(keysByConnection)
+            next.remove(connectionId)
+            persistToDisk(next)
         }
     }
 

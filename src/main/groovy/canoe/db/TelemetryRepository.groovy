@@ -93,12 +93,12 @@ class TelemetryRepository {
      * Inputs: limit (int max rows, clamped 1..200).
      * Output: List<Map<String, Object>>.
      */
-    List<Map<String, Object>> listRecent(int limit = 25) {
+    List<Map<String, Object>> listRecent(int limit = 25, String profileId = null) {
         int safeLimit = Math.max(1, Math.min(200, limit))
         return db.withSql { Sql sql ->
             return sql.rows(
-                'SELECT * FROM request_telemetry ORDER BY started_at DESC LIMIT ?',
-                [safeLimit]
+                'SELECT * FROM request_telemetry WHERE (? IS NULL OR profile_id = ?) ORDER BY started_at DESC LIMIT ?',
+                [profileId, profileId, safeLimit]
             ).collect { GroovyRowResult r -> new LinkedHashMap<String, Object>(r) }
         }
     }
@@ -108,7 +108,7 @@ class TelemetryRepository {
      * Inputs: none.
      * Output: List<Map<String, Object>> grouped by provider_name and model_id.
      */
-    List<Map<String, Object>> summarizeByProvider() {
+    List<Map<String, Object>> summarizeByProvider(String profileId = null) {
         return db.withSql { Sql sql ->
             return sql.rows('''
                 SELECT
@@ -121,9 +121,10 @@ class TelemetryRepository {
                     AVG(ttft_ms) AS avg_ttft_ms,
                     AVG(decode_tps) AS avg_decode_tps
                 FROM request_telemetry
+                WHERE (? IS NULL OR profile_id = ?)
                 GROUP BY provider_name, model_id
                 ORDER BY request_count DESC, provider_name ASC
-            ''').collect { GroovyRowResult r -> new LinkedHashMap<String, Object>(r) }
+            ''', [profileId, profileId]).collect { GroovyRowResult r -> new LinkedHashMap<String, Object>(r) }
         }
     }
 
@@ -132,7 +133,7 @@ class TelemetryRepository {
      * Inputs: none.
      * Output: Map<String, Object> with requests, errors, tokensIn, tokensOut, cachedTokens.
      */
-    Map<String, Object> overallTotals() {
+    Map<String, Object> overallTotals(String profileId = null) {
         return db.withSql { Sql sql ->
             GroovyRowResult r = sql.firstRow('''
                 SELECT
@@ -142,7 +143,8 @@ class TelemetryRepository {
                     COALESCE(SUM(CASE WHEN usage_source = 'reported' THEN tokens_out ELSE 0 END), 0) AS tokens_out,
                     COALESCE(SUM(CASE WHEN usage_source = 'reported' THEN cached_tokens ELSE 0 END), 0) AS cached_tokens
                 FROM request_telemetry
-            ''')
+                WHERE (? IS NULL OR profile_id = ?)
+            ''', [profileId, profileId])
             return [
                 requests: (r?.requests ?: 0) as int,
                 errors: (r?.errors ?: 0) as int,
@@ -164,7 +166,7 @@ class TelemetryRepository {
             sql.execute('''
                 DELETE FROM request_telemetry
                 WHERE id NOT IN (
-                    SELECT id FROM request_telemetry ORDER BY started_at DESC LIMIT ?
+                    SELECT id FROM request_telemetry WHERE (? IS NULL OR profile_id = ?) ORDER BY started_at DESC LIMIT ?
                 )
             ''', [keepMax])
         }

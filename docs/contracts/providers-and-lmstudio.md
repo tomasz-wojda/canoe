@@ -89,12 +89,13 @@ Upstream non-2xx HTTP error response bodies MUST be drained/closed and NEVER ech
 
 ## 3. Host Secret Vault Contract (`SecretVault`)
 
-1. Storage file: `.canoe/secrets/providers.secrets.json`, UTF-8 JSON `{ "version": 1, "keys": { "<connection_id>": "<secret>" } }`.
+1. Storage file: `.canoe/secrets/providers.secrets.json`, UTF-8 JSON `{ "version": 1, "keys": { "<credential_ref>": "<secret>" } }`.
 2. Permissions applied on directory and file creation/rename:
    - POSIX (`PosixFileAttributeView`): directory `rwx------` (`0700`), file `rw-------` (`0600`).
    - Windows (`AclFileAttributeView`): replaces DACL with a single `ALLOW` ACE for `Files.getOwner(path)` (`UserPrincipal`) granting full file access, clearing inherited group entries (best-effort wrapped with warning log if filesystem lacks ACL support).
-3. Update semantics on `ProviderService.saveConnection(...)`:
-   - `clearKey == true` -> deletes entry for `connection_id`.
+3. Canoe writes new keys to fresh vault entries before committing the destination, model list and credential reference together in SQLite. An unsuccessful edit leaves the previous reference in place. Cleanup removes superseded or rejected entries. A process crash or failed cleanup can leave an unreferenced entry in the private vault.
+4. Update semantics on `ProviderService.saveConnection(...)`:
+   - `clearKey == true` -> disconnects the credential and retires the old vault entry.
    - Non-blank `apiKey` (validated free of `\r` or `\n`, max `4096` chars) -> writes updated secret.
    - Blank `apiKey` on existing connection -> retains existing secret **if and only if** `existing.base_url == new.base_url` AND `existing.protocol == new.protocol`; if either changed, deletes old secret and requires a new key for `catalog_provider` connections.
 

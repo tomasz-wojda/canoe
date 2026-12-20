@@ -1,6 +1,6 @@
 /*
  * File: src/main/groovy/canoe/db/SchemaMigrator.groovy
- * Purpose: Initializes and validates SQLite schema version 1 (all 9 relational tables,
+ * Purpose: Initializes and validates SQLite schema version 2 (all 9 relational tables,
  *          indexes, and FTS5 virtual search index) and seeds the Default Profile and
  *          LM Studio (Local) provider connection on first boot.
  */
@@ -11,10 +11,10 @@ import groovy.sql.Sql
 import java.time.Instant
 
 class SchemaMigrator {
-    static final int CURRENT_SCHEMA_VERSION = 1
+    static final int CURRENT_SCHEMA_VERSION = 2
 
     /**
-     * Creates missing schema v1 tables/indexes, verifies schema compatibility, and seeds initial defaults.
+     * Creates missing schema v2 tables/indexes, verifies schema compatibility, and seeds initial defaults.
      * Inputs: db (SqliteDatabase instance).
      * Output: void; throws IllegalStateException if database carries an unknown newer schema_version.
      */
@@ -103,6 +103,7 @@ class SchemaMigrator {
                 base_url TEXT NOT NULL,
                 protocol TEXT NOT NULL,
                 reasoning_format TEXT NOT NULL DEFAULT 'auto',
+                credential_ref TEXT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 last_check_status TEXT NOT NULL DEFAULT 'unknown',
                 last_check_message TEXT NOT NULL DEFAULT '',
@@ -253,6 +254,13 @@ class SchemaMigrator {
             return
         }
         int foundVersion = row.schema_version as int
+        if (foundVersion == 1) {
+            // Legacy vault entries used the provider ID. Never copy their contents into SQLite.
+            sql.execute('ALTER TABLE provider_connections ADD COLUMN credential_ref TEXT')
+            sql.executeUpdate('UPDATE provider_connections SET credential_ref = id')
+            sql.executeUpdate('UPDATE schema_meta SET schema_version = 2, updated_at = ? WHERE singleton = 1', [now])
+            return
+        }
         if (foundVersion != CURRENT_SCHEMA_VERSION) {
             throw new IllegalStateException(
                 "Unsupported Canoe database schema_version ${foundVersion} (expected ${CURRENT_SCHEMA_VERSION}). Upgrade Canoe before opening this database."

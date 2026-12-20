@@ -115,7 +115,9 @@ class CanoeServer {
             if (SecurityGuards.isMutatingMethod(ctx) && !SecurityGuards.isSameOriginAllowed(ctx, boundPort)) {
                 ctx.status(HttpStatus.FORBIDDEN).result('Forbidden')
                 ctx.skipRemainingHandlers()
+                return
             }
+            ProfileSession.bind(ctx, profileService)
         }
 
         // Map optimistic concurrency / single-flight lock conflicts to HTTP 409 + SSE/htmx notice
@@ -143,9 +145,9 @@ class CanoeServer {
                 pid: ProcessHandle.current().pid(),
                 port: port(),
                 uptime_s: (System.currentTimeMillis() - startedAtMillis).intdiv(1000),
-                active_profile_id: profileService.activeProfile()?.id ?: 'prof_default',
+                active_profile_id: ProfileSession.active(ctx)?.id ?: 'prof_default',
                 sse_clients: eventHub.size(),
-                active_streams: telemetryCollector.snapshot(1).activeStreams,
+                active_streams: telemetryCollector.forProfile(ProfileSession.active(ctx).id).snapshot(1).activeStreams,
                 lmstudio_status: (Boolean.TRUE == lms.reachable) ? 'online' : 'offline'
             ])
         }
@@ -155,7 +157,7 @@ class CanoeServer {
             // SseClient.keepAlive holds the HTTP response open for asynchronous event pushing
             client.keepAlive()
             // EventHub.register adds the client and wires onClose cleanup
-            eventHub.register(client)
+            eventHub.register(client, ProfileSession.scope(client.ctx()))
         }
 
         // Register all 5 modular controllers
@@ -212,7 +214,7 @@ class CanoeServer {
         String safeMsg = Redactor.redact(rawMessage, secretVault.allSecretsForRedaction())
         // LayoutViews.notice builds an escaped notification element
         String noticeHtml = LayoutViews.notice(false, safeMsg, tone)
-        eventHub.broadcast('notice', noticeHtml)
+        if (ProfileSession.active(ctx)) eventHub.sendToSession(ctx, 'notice', noticeHtml)
         ctx.status(status)
         ctx.header('HX-Retarget', '#notice')
         ctx.header('HX-Reswap', 'innerHTML')

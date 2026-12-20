@@ -65,7 +65,7 @@ class LmStudioController {
         telemetryCollector.sampleOnce()
 
         String panelHtml = ModelSettingsViews.lmStudioPanel(state)
-        eventHub.broadcast('lms-panel', panelHtml)
+        eventHub.sendToSession(ctx, 'lms-panel', panelHtml)
         pageController.broadcastDashboard()
 
         if (ctx.header('HX-Target') == 'notice') {
@@ -93,9 +93,9 @@ class LmStudioController {
         telemetryCollector.sampleOnce()
 
         String panelHtml = ModelSettingsViews.lmStudioPanel(res.state as Map<String, Object>)
-        eventHub.broadcast('lms-panel', panelHtml)
+        eventHub.sendToSession(ctx, 'lms-panel', panelHtml)
         pageController.broadcastDashboard()
-        pageController.broadcastNotice(res.ok as boolean, res.message?.toString() ?: 'LM Studio server updated.')
+        pageController.broadcastNotice(ctx, res.ok as boolean, res.message?.toString() ?: 'LM Studio server updated.')
         SecurityGuards.sendHtml(ctx, panelHtml)
     }
 
@@ -115,8 +115,8 @@ class LmStudioController {
         Map<String, Object> state = lmStudioService.currentState()
 
         String panelHtml = ModelSettingsViews.lmStudioPanel(state)
-        eventHub.broadcast('lms-panel', panelHtml)
-        pageController.broadcastNotice(true, 'Saved local LM Studio launcher configuration.')
+        eventHub.sendToSession(ctx, 'lms-panel', panelHtml)
+        pageController.broadcastNotice(ctx, true, 'Saved local LM Studio launcher configuration.')
         SecurityGuards.sendHtml(ctx, panelHtml)
     }
 
@@ -149,9 +149,9 @@ class LmStudioController {
         telemetryCollector.sampleOnce()
 
         String panelHtml = ModelSettingsViews.lmStudioPanel(res.state as Map<String, Object>)
-        eventHub.broadcast('lms-panel', panelHtml)
+        eventHub.sendToSession(ctx, 'lms-panel', panelHtml)
         pageController.broadcastDashboard()
-        pageController.broadcastNotice(res.ok as boolean, res.message?.toString() ?: 'Model load finished.')
+        pageController.broadcastNotice(ctx, res.ok as boolean, res.message?.toString() ?: 'Model load finished.')
 
         if (ctx.header('HX-Target') == 'notice') {
             SecurityGuards.sendHtml(ctx, LayoutViews.notice(res.ok as boolean, res.message?.toString() ?: 'Model load finished.'))
@@ -172,9 +172,9 @@ class LmStudioController {
         telemetryCollector.sampleOnce()
 
         String panelHtml = ModelSettingsViews.lmStudioPanel(res.state as Map<String, Object>)
-        eventHub.broadcast('lms-panel', panelHtml)
+        eventHub.sendToSession(ctx, 'lms-panel', panelHtml)
         pageController.broadcastDashboard()
-        pageController.broadcastNotice(res.ok as boolean, res.message?.toString() ?: 'Model unloaded.')
+        pageController.broadcastNotice(ctx, res.ok as boolean, res.message?.toString() ?: 'Model unloaded.')
         SecurityGuards.sendHtml(ctx, panelHtml)
     }
 

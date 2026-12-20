@@ -11,7 +11,7 @@ All runtime state resides inside `<workspace>/.canoe/` (or `CANOE_DATA_DIR` over
 | Path | Format | Permissions | Owner Class | Purpose |
 |---|---|---|---|---|
 | `.canoe/canoe.sqlite` (+ `-wal`, `-shm`) | SQLite 3 (`WAL`, `foreign_keys=ON`, `busy_timeout=3000`) | Owner read/write | `canoe.db.SqliteDatabase` | Relational store for profiles, projects, meta-prompts, provider metadata, chats, messages, FTS5 search, telemetry, and audit logs. Contains **zero** API keys. |
-| `.canoe/secrets/providers.secrets.json` | UTF-8 JSON object (`connection_id -> api_key`) | POSIX `0600` / Windows current-user Protected ACL | `canoe.secrets.SecretVault` | Host-only secret vault written via `AtomicFiles.writeAtomic`. Never exported or queried by views. |
+| `.canoe/secrets/providers.secrets.json` | UTF-8 JSON object (`credential_ref -> api_key`) | POSIX `0600` / Windows current-user Protected ACL | `canoe.secrets.SecretVault` | Host-only secret vault written via `AtomicFiles.writeAtomic`. Never exported or queried by views. |
 | `.canoe/server.json` | UTF-8 JSON (`pid`, `host`, `port`, `started_at`) | POSIX `0600` / Windows ACL | `canoe.server.CanoeMain` | Singleton instance discovery and status probe file; removed on clean shutdown if `pid` matches. |
 | `.canoe/logs/canoe-actions.jsonl` | Append-only UTF-8 JSON Lines (redacted) | Owner read/write | `canoe.db.AuditRepository` | Redacted operational audit trail for model launches, provider edits, and errors. |
 
@@ -38,15 +38,17 @@ erDiagram
 
 ---
 
-## 3. SQLite Relational Tables (`schema_version = 1`)
+## 3. SQLite Relational Tables (`schema_version = 2`)
 
 ### 3.1 `schema_meta`
-Guards database forward compatibility (`FR-030`). If `schema_version > 1`, Canoe refuses startup with an explicit upgrade message without modifying the file.
+Startup migrates v1 in one SQLite transaction. Existing provider IDs remain valid references to legacy vault entries. Back up the data directory before upgrading. Older builds cannot open v2 databases.
+
+Guards database forward compatibility (`FR-030`). If `schema_version > 2`, Canoe refuses startup with an explicit upgrade message without modifying the file.
 
 | Column | SQLite Type | Constraints | Description |
 |---|---|---|---|
 | `singleton` | `INTEGER` | `PRIMARY KEY CHECK (singleton = 1)` | Single-row lock key (`1`). |
-| `schema_version` | `INTEGER` | `NOT NULL` | Current schema version (`1`). |
+| `schema_version` | `INTEGER` | `NOT NULL` | Current schema version (`2`). |
 | `created_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp. |
 | `updated_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp. |
 
@@ -62,7 +64,7 @@ Top-level user workspace boundary (`FR-001`, `FR-002`). Seeded on first boot wit
 | `default_connection_id` | `TEXT` | `NULL` | Default `provider_connections.id` for new chats in this profile. |
 | `default_model_id` | `TEXT` | `NULL` | Default model identifier within `default_connection_id`. |
 | `default_thinking` | `TEXT` | `NOT NULL DEFAULT 'auto'` | Default reasoning effort (`off`, `auto`, `low`, `medium`, `high`). |
-| `is_active` | `INTEGER` | `NOT NULL DEFAULT 0` | `1` for the last selected active profile (`0` otherwise). |
+| `is_active` | `INTEGER` | `NOT NULL DEFAULT 0` | `1` for the last selection used to initialize a new browser session (`0` otherwise). |
 | `revision` | `INTEGER` | `NOT NULL DEFAULT 1` | Incremented on every update for `409` optimistic concurrency. |
 | `created_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp. |
 | `updated_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp. |
@@ -117,6 +119,7 @@ Non-secret configuration of local and remote LLM API endpoints (`FR-019`, `FR-02
 | `name` | `TEXT` | `NOT NULL UNIQUE` | Display name (`1..100` chars). |
 | `base_url` | `TEXT` | `NOT NULL` | Normalized HTTP/HTTPS base URL without trailing slash or endpoint suffix. |
 | `protocol` | `TEXT` | `NOT NULL` | Enum: `openai-chat`, `openai-responses`, `anthropic`. |
+| `credential_ref` | `TEXT` | `NULL` | Opaque reference to a private vault entry. No API key is stored here. |
 | `reasoning_format` | `TEXT` | `NOT NULL DEFAULT 'auto'` | Enum: `auto`, `default`, `deepseek`, `effort`, `openrouter`. |
 | `enabled` | `INTEGER` | `NOT NULL DEFAULT 1` | `1` = selectable in chat model picker. |
 | `last_check_status` | `TEXT` | `NOT NULL DEFAULT 'unknown'` | Enum: `ok`, `offline`, `auth_error`, `error`, `unknown`. |
@@ -154,7 +157,7 @@ Conversation threads belonging to a Profile, either inside a Project (`project_i
 | `title` | `TEXT` | `NOT NULL` | Chat title (`1..200` chars; auto-derived from first user turn until manually renamed). |
 | `title_custom` | `INTEGER` | `NOT NULL DEFAULT 0` | `1` once manually renamed by user. |
 | `system_override` | `TEXT` | `NOT NULL DEFAULT ''` | Optional chat-specific prompt note appended after project meta-prompts. |
-| `connection_id` | `TEXT` | `NULL` | Per-chat provider selection (`NULL` inherits Project -> Profile -> default LM Studio). |
+| `connection_id` | `TEXT` | `NULL` | Per-chat provider selection (`NULL` inherits Project -> Profile -> explicit selection required). |
 | `model_id` | `TEXT` | `NULL` | Per-chat model selection. |
 | `thinking_effort` | `TEXT` | `NOT NULL DEFAULT 'auto'` | Enum: `off`, `auto`, `low`, `medium`, `high`. |
 | `pinned` | `INTEGER` | `NOT NULL DEFAULT 0` | `1` sorts to top of its Quick Chats or Project list. |
@@ -233,11 +236,7 @@ Index: `idx_telemetry_started (started_at DESC)` and `idx_telemetry_conn (connec
 ## 4. Formulas & State Machines
 
 ### 4.1 Model Resolution Precedence
-For any chat turn, Canoe resolves `(connection_id, model_id)` in strict priority order:
-1. `chat.connection_id` + `chat.model_id` (explicit per-chat picker choice)
-2. `project.connection_id` + `project.model_id` (if `chat.project_id != null` and project override is set)
-3. `profile.default_connection_id` + `profile.default_model_id` (if set on active Profile)
-4. First loaded model on `conn_lmstudio` (`LM Studio (Local)`), else first enabled `provider_models` row.
+Canoe checks the explicit turn selection, saved chat selection, project override and profile default in that order. The first configured selection must identify an enabled connection and a selectable model. A missing, disabled or deleted selection blocks the turn. Deletion preserves stale selection IDs to prevent silent inheritance. If no selection exists, the user must choose a model. Validation runs before any message is stored or sent.
 
 ### 4.2 Effective System Prompt Assembly
 Let:
