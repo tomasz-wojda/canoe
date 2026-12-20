@@ -7,8 +7,8 @@
 | Check | Result |
 |---|---|
 | Windows, JDK 26.0.2.1, Gradle 9.7.1, Groovy 5.0.6 | Build, vendor checks, tests, JAR, installed distribution and ZIP completed |
-| JUnit | 37 tests in 10 suites, zero skipped, failures or errors |
-| HTTP performance | 200 warmups and 1,000 loopback requests across chat, dashboard, models and health. Median 4.18 ms, p95 7.05 ms, p99 8.31 ms. The test requires p95 below 50 ms. |
+| JUnit | 40 tests in 10 suites, zero skipped, failures or errors |
+| HTTP performance | 200 warmups and 1,000 loopback requests across chat, dashboard, models and health. Median 4.29 ms, p95 7.44 ms, p99 10.20 ms. The test requires p95 below 50 ms. |
 | Provider protocols | Local HTTP fixtures covered Chat Completions, Responses and Anthropic. Malformed or truncated replies failed. Interrupted generation retained partial text. |
 | Stream boundaries | Pending headers and stalled body cancellation, deadline closure, oversized input and 100,000 UTF-8 events with CRLF delimiters |
 | Storage faults | Forced failures of message insertion, finalization and telemetry updates. Verified rollback, retry, active count, latch cleanup and repeatable recovery of interrupted rows. |
@@ -18,7 +18,7 @@
 | Packaging | Extracted `build/distributions/canoe.zip` into a new directory. Windows launcher started on a free port, status matched, duplicate start reused the PID, stop succeeded and subsequent status returned 1. |
 | Asset gate | A separate fixture with a protocol-relative CSS import and an unlisted vendor script failed for both expected reasons. |
 
-The ZIP built on this host has SHA-256 `0F0D1578CE493516B9A874656B40C8BDFD492DE917919F148CF403781FC5F9FC`. The main class targets Java 21 (class major version 65). Tests ran on Java 26.
+The ZIP built on this host has SHA-256 `8C6EB0A2329E3A8D5B77AD27AC8C0EA3D9AD4916DD8E3FA4BA7B3A6E3725BCF6`. The main class targets Java 21 (class major version 65). Tests ran on Java 26.
 
 The browser check detected two timing problems during development. A fast provider could publish a token before the browser installed its SSE targets. The message route now recovers partial and final output. A completed turn could still hold the chat while its dashboard refreshed. The service now releases the turn before sending the final display update.
 
@@ -34,11 +34,30 @@ node src/test/browser/smoke.cjs
 
 Use `./gradlew` on macOS and Linux. Once Gradle dependencies are cached, `--offline` can be used. The JUnit report is under `build/reports/tests/test/index.html`. Browser fixtures use fresh directories under `build/browser/`. To remove generated outputs use the Gradle clean task with the development server stopped.
 
+## Sustained workload
+
+Use Node.js 24 and a JDK with `java` and `jcmd` on PATH. The [driver](../src/test/workload/soak.cjs) uses the built-in `node:sqlite` module, which can print an experimental feature warning. Run from Windows CMD at the repository root.
+
+```cmd
+gradlew.bat installDist
+node src/test/workload/soak.cjs 600
+```
+
+The argument is the duration in seconds. Use `3600` for an hour. Each run starts a separate JVM with a 128 MiB heap, an ephemeral loopback port and a fresh `build/workload-*` directory. Leave the build directory intact during the run. The local fixture supplies synthetic replies. The driver preloads 5,000 telemetry rows, sends up to two turns per second, stalls every fifth reply for cancellation and starts a fresh chat after ten turns. It checks JSON exports, opens chat and dashboard views and probes health without cookies.
+
+Every minute and at completion the driver checks the ledger, message count, search index, database integrity and foreign keys in a fresh read-only transaction. Reusing an observer connection under Node 24.13.1 (SQLite 3.51.2) produced false FTS5 integrity errors after external writes. A separate two-connection fixture reproduced the error. Fresh snapshots and independent searches passed. A live `jcmd GC.class_histogram` forces collection and measures Java objects. This excludes native memory. A single browser cookie should retain one profile session. Output includes cumulative request and turn counts and the p95 HTTP latency for the latest interval. This mixed workload includes writes. The separate 50 ms performance gate applies to the warmed read benchmark.
+
+### Windows results
+
+The first successful run started with an empty ledger after the session and writer fixes. In 600 seconds it processed 6,102 HTTP requests and 1,177 turns, including 235 intentional cancellations. All 1,177 replies were searchable and had matching terminal telemetry. Live Java objects occupied 37.84 MiB at minute one and 29.84 MiB at minute ten.
+
+The final ZIP ran for 600 seconds with all three fixes and the ledger prefilled. The driver made 6,111 HTTP requests across 1,176 turns. All 941 completed replies and 235 intentionally cancelled partial replies matched their telemetry records and search index entries. Each of the ten checkpoints showed 5,000 telemetry rows, one browser session and 29.28–30.98 MiB of live Java objects. The final sample was 30.09 MiB. Per-minute HTTP p95 ranged from 51.63 to 57.49 ms. SQLite integrity and foreign-key checks passed. The two runs overlapped on the same host, which limits comparisons between timings.
+
 ## Release boundaries
 
-- The [CI workflow](../.github/workflows/check.yml) covers Windows, Linux and macOS with JDK 21 and 26. [All six jobs passed on 7d5d7c0](https://github.com/tomasz-wojda/canoe/actions/runs/50657947400). See [branch checks](https://github.com/tomasz-wojda/canoe/actions?query=branch%3Acodex%2Frelease-checks) for subsequent changes.
+- The [CI workflow](../.github/workflows/check.yml) covers Windows, Linux and macOS with JDK 21 and 26. [All six jobs passed on the merged baseline c0e0ee1](https://github.com/tomasz-wojda/canoe/actions/runs/50659951307). The workload changes were tested locally on Windows.
 - Use a non-sensitive test prompt and a dedicated test credential to verify each intended live provider. Local fixtures do not establish paid service availability, billing behavior or remote model compatibility.
-- The high-volume parser test measures correctness over many events. It does not measure long-duration heap growth. Run a soak test for the expected workload and a screen-reader review before wider deployment.
+- The local workload covers short synthetic replies and one browser session. Repeat with representative duration and message sizes and complete a screen-reader review before wider deployment.
 - Keep the server on loopback. Profiles share application settings. Back up the database and vault together before upgrading. An abrupt interruption during credential cleanup can leave an unused entry in the private vault.
 
 ## Summary (STE)

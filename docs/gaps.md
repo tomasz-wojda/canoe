@@ -9,8 +9,8 @@ The original review covered `b1bbdc5`. Phase 1 landed in `f8f93a3`. All ten find
 | 1. Privacy and repository safety | G01–G05 | Ignore checks, session and event isolation, provider selection and credential failure tests |
 | 2. Streaming reliability | G06–G09 | Stalled HTTP requests, interrupted frames, read bounds, forced SQLite failures, restart and retry |
 | 3. Functional coverage | G10, chat archive and restore, keyboard handling | Model rejection at submission, HTTP ownership and search tests, Chrome |
-| 4. Regression automation | JUnit, Chrome, [CI matrix](../.github/workflows/check.yml) | Local Windows runs passed. [All six jobs passed on 7d5d7c0](https://github.com/tomasz-wojda/canoe/actions/runs/50657947400). See [branch checks](https://github.com/tomasz-wojda/canoe/actions?query=branch%3Acodex%2Frelease-checks) for subsequent changes. |
-| 5. Packaging and onboarding | Pinned dependencies, executable POSIX launchers, [quickstart](quickstart.md) | ZIP distribution exercised on Windows. POSIX runs remain pending. |
+| 4. Regression automation | JUnit, Chrome, [CI matrix](../.github/workflows/check.yml) | Local Windows runs passed. [All six jobs passed on the merged baseline c0e0ee1](https://github.com/tomasz-wojda/canoe/actions/runs/50659951307). The workload changes below were tested locally on Windows. |
+| 5. Packaging and onboarding | Pinned dependencies, executable POSIX launchers, [quickstart](quickstart.md) | ZIP extracted on Windows. CI ran the installed app on Linux and macOS. |
 
 ## 2. Critical and high-priority gaps
 
@@ -52,9 +52,21 @@ git check-ignore -v .canoe/secrets/providers.secrets.json .canoe/canoe.sqlite .g
 - **FR-029** — The [Chrome test](../src/test/browser/smoke.cjs) covers tab shortcuts, search focus, Shift+Enter, Ctrl+Enter, Enter, Escape, streaming, archive and restore. The suite checks contrast and typography and runs axe-core on the installed distribution. Full assistive-technology testing remains open.
 - **FR-010** — When a reply arrives before htmx has mounted the message targets, the browser can recover partial or final content from a profile-checked message route.
 
+### Sustained workload follow-up
+
+| Symptom | Fix | Regression evidence |
+|---|---|---|
+| Anonymous health checks retained one profile session per request. | [ProfileSession](../src/main/groovy/canoe/server/ProfileSession.groovy) reuses an existing browser session for `/healthz` and reads the default selection without creating a session for a monitor. | After 5,000 cookie-free probes the live JVM histogram showed 5,000 profile sessions before the change and zero afterward. [HTTP tests](../src/test/groovy/canoe/CanoeServerContractAndPerfTest.groovy) check cookies and profile selection. |
+| The first mixed run lost a reply on turn 71 with `SQLITE_BUSY` during finalization. | [SqliteDatabase](../src/main/groovy/canoe/db/SqliteDatabase.groovy) starts explicit transactions in `IMMEDIATE` mode so another writer cannot invalidate the initial read snapshot. | A [two-connection test](../src/test/groovy/canoe/SchemaAndRepositoryTest.groovy) checks concurrent reads, writer exclusion and successful writes after commit. |
+| Finishing request 5,001 raised `SQLITE_MISMATCH` and rolled back the telemetry update. | [TelemetryRepository](../src/main/groovy/canoe/db/TelemetryRepository.groovy) now removes only the excess oldest rows in the insert transaction. The 5,000-row cap is shared by all profiles. | A [capacity test](../src/test/groovy/canoe/SpeedAndTelemetryTest.groovy) fills the table across two profiles with tied timestamps and checks FIFO eviction and completion. |
+
+Two 10-minute Windows runs passed with a 128 MiB Java heap per process. The empty-ledger run verified 1,177 turns. The final ZIP started with 5,000 telemetry rows and verified 1,176 turns, including 235 cancellations. All ten snapshots kept the ledger at 5,000 rows and retained one browser session. Live Java objects ranged from 29.28 to 30.98 MiB in the final run.
+
+See the [workload procedure and measurements](verification.md#sustained-workload) for the duration, observed memory and test limits.
+
 ### Release checks beyond G01–G10
 
-A packaged Windows smoke test verified an LM Studio reply and JSON export. A regression test covers the output-limit notice. Verify other intended providers with non-sensitive prompts and complete a long-duration workload on the target machine before broad deployment. A local mock process cannot verify paid endpoint behavior. No public hosting or multi-user access controls are provided.
+A packaged Windows smoke test verified an LM Studio reply and JSON export. A regression test covers the output-limit notice. Verify other intended providers with non-sensitive prompts and repeat the workload for the intended deployment duration before broad rollout. A local mock process cannot verify paid endpoint behavior. No public hosting or multi-user access controls are provided.
 
 ## Summary (STE)
 

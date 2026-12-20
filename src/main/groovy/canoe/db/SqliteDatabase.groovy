@@ -29,7 +29,11 @@ class SqliteDatabase {
      */
     def <T> T withSql(Closure<T> work) {
         // DriverManager.getConnection opens a native JDBC connection via org.sqlite.JDBC
-        Connection conn = DriverManager.getConnection("jdbc:sqlite:${dbFile.path}")
+        // Reserve the writer before a transaction reads its first WAL snapshot.
+        // A later upgrade of a stale snapshot fails even with a busy timeout.
+        Properties options = new Properties()
+        options.setProperty('transaction_mode', 'IMMEDIATE')
+        Connection conn = DriverManager.getConnection("jdbc:sqlite:${dbFile.path}", options)
         Sql sql = new Sql(conn)
         try {
             applyPragmas(sql)

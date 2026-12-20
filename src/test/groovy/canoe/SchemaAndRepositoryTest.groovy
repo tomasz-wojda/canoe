@@ -30,6 +30,38 @@ import org.junit.Test
 
 class SchemaAndRepositoryTest {
 
+    @Test
+    void writeTransactionReservesWriterBeforeReadingWhileAllowingReaders() {
+        File dir = Files.createTempDirectory('canoe-wal-test').toFile()
+        try {
+            SqliteDatabase db = new SqliteDatabase(new File(dir, 'canoe.sqlite'))
+            db.withSql { Sql sql ->
+                sql.execute('CREATE TABLE counter (value INTEGER)')
+                sql.execute('INSERT INTO counter VALUES (0)')
+            }
+            db.withTransaction { Sql writer ->
+                assert writer.firstRow('SELECT value FROM counter').value == 0
+                db.withSql { Sql other ->
+                    assert other.firstRow('SELECT value FROM counter').value == 0
+                    other.execute('PRAGMA busy_timeout = 0')
+                    // A competing sampler must not invalidate the first writer's snapshot.
+                    def busy = Assert.assertThrows(java.sql.SQLException) {
+                        other.executeUpdate('UPDATE counter SET value = value + 1')
+                    }
+                    assert busy.errorCode == 5 // SQLITE_BUSY
+                }
+                writer.executeUpdate('UPDATE counter SET value = value + 1')
+            }
+            db.withTransaction { Sql next ->
+                assert next.firstRow('SELECT value FROM counter').value == 1
+                next.executeUpdate('UPDATE counter SET value = value + 1')
+            }
+            db.withSql { Sql sql -> assert sql.firstRow('SELECT value FROM counter').value == 2 }
+        } finally {
+            dir.deleteDir()
+        }
+    }
+
     /**
      * Verifies initial seeds, Profile/Project/MetaPrompt ordering & revision conflicts,
      * standalone Quick Chats vs Project Chats, FTS5 search, chat move/branch, and telemetry rollups.
