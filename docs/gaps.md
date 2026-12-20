@@ -1,6 +1,6 @@
 # Canoe repository gap analysis
 
-The original review covered `b1bbdc5`. Phase 1 landed in `f8f93a3`. All ten findings now have code changes and regression checks. Scope is the local, single-user application. The [verification report](verification.md) separates Windows results from outstanding release checks.
+The original review covered `bd899b0`. Phase 1 landed in `e246e40`. All ten findings now have code changes and regression checks. Scope is the local, single-user application. The [verification report](verification.md) separates Windows results from outstanding release checks.
 
 ## 1. Release status
 
@@ -9,7 +9,7 @@ The original review covered `b1bbdc5`. Phase 1 landed in `f8f93a3`. All ten find
 | 1. Privacy and repository safety | G01–G05 | Ignore checks, session and event isolation, provider selection and credential failure tests |
 | 2. Streaming reliability | G06–G09 | Stalled HTTP requests, interrupted frames, read bounds, forced SQLite failures, restart and retry |
 | 3. Functional coverage | G10, chat archive and restore, keyboard handling | Model rejection at submission, HTTP ownership and search tests, Chrome |
-| 4. Regression automation | JUnit, Chrome, [CI matrix](../.github/workflows/check.yml) | Local Windows runs passed. [All six jobs passed on the merged baseline c0e0ee1](https://github.com/tomasz-wojda/canoe/actions/runs/50659951307). The workload changes below were tested locally on Windows. |
+| 4. Regression automation | JUnit, Chrome, [CI matrix](../.github/workflows/check.yml) | Local Windows runs passed. [All six jobs passed before the rewrite on the same tree as `8e3ee98`](https://github.com/tomasz-wojda/canoe/actions/runs/50659951307). The workload changes below were tested locally on Windows. |
 | 5. Packaging and onboarding | Pinned dependencies, executable POSIX launchers, [quickstart](quickstart.md) | ZIP extracted on Windows. CI ran the installed app on Linux and macOS. |
 
 ## 2. Critical and high-priority gaps

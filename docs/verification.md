@@ -55,7 +55,7 @@ The final ZIP ran for 600 seconds with all three fixes and the ledger prefilled.
 
 ## Release boundaries
 
-- The [CI workflow](../.github/workflows/check.yml) covers Windows, Linux and macOS with JDK 21 and 26. [All six jobs passed on the merged baseline c0e0ee1](https://github.com/tomasz-wojda/canoe/actions/runs/50659951307). The workload changes were tested locally on Windows.
+- The [CI workflow](../.github/workflows/check.yml) covers Windows, Linux and macOS with JDK 21 and 26. [All six jobs passed before the rewrite on the same tree as `8e3ee98`](https://github.com/tomasz-wojda/canoe/actions/runs/50659951307). The workload changes were tested locally on Windows.
 - Use a non-sensitive test prompt and a dedicated test credential to verify each intended live provider. Local fixtures do not establish paid service availability, billing behavior or remote model compatibility.
 - The local workload covers short synthetic replies and one browser session. Repeat with representative duration and message sizes and complete a screen-reader review before wider deployment.
 - Keep the server on loopback. Profiles share application settings. Back up the database and vault together before upgrading. An abrupt interruption during credential cleanup can leave an unused entry in the private vault.
