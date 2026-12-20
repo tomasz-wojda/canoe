@@ -178,13 +178,15 @@ class ProviderRepository {
     void replaceDiscoveredModels(String connectionId, List<Map> models) {
         List<Map> validated = validateModels(models)
         db.withTransaction { Sql sql ->
-            sql.execute("DELETE FROM provider_models WHERE connection_id = ? AND source = 'discovered'", [connectionId])
+            // Refresh inventory without overwriting manual labels or reviving disabled IDs.
+            sql.execute("DELETE FROM provider_models WHERE connection_id = ? AND source = 'discovered' AND enabled = 1", [connectionId])
             for (Map m : validated) {
                 sql.execute('''
-                    INSERT OR REPLACE INTO provider_models (
+                    INSERT INTO provider_models (
                         connection_id, model_id, display_name, context_max, max_output,
                         supports_vision, supports_reasoning, source, enabled
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'discovered', 1)
+                    ON CONFLICT(connection_id, model_id) DO NOTHING
                 ''', [
                     connectionId, m.id, m.name, m.contextMax, m.maxOutput,
                     m.supportsVision, m.supportsReasoning
