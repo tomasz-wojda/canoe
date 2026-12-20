@@ -283,6 +283,19 @@ class CanoeServerContractAndPerfTest {
         return [input: input, received: received]
     }
 
+    @Test
+    void healthProbesDoNotAllocateBrowserSessions() {
+        20.times {
+            def response = sendGet('/healthz')
+            assert response.statusCode() == 200
+            assert response.headers().allValues('Set-Cookie').empty
+            assert new JsonSlurper().parseText(response.body()).active_profile_id == 'prof_default'
+        }
+        assert !sendGet('/chat').headers().allValues('Set-Cookie').empty
+        assert sendFormPost('/profiles', [name: 'Monitoring']).statusCode() == 200
+        assert !sendGet('/healthz').body().contains('prof_default')
+    }
+
     /** Exercise live routing across a switch without reconnecting either browser. */
     @Test
     void testBrowserSessionsAndProfileEvents() {

@@ -13,7 +13,13 @@ class ProfileSession {
 
     // Resolve once per request. A concurrent switch must never relabel an old response.
     static void bind(Context ctx, ProfileService profiles) {
-        def session = ctx.req().getSession()
+        // Monitoring clients typically discard cookies. Avoid retaining one session per probe.
+        boolean probe = ctx.path() == '/healthz'
+        def session = ctx.req().getSession(!probe)
+        if (session == null) {
+            ctx.attribute('canoe.profile', profiles.activeProfile())
+            return
+        }
         ProfileSession scope
         synchronized (session) {
             scope = session.getAttribute('canoe.scope') as ProfileSession
