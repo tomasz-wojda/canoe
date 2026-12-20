@@ -232,7 +232,7 @@ class ChatViews {
         </div>
         <div class="control">
           <button type="button" class="button is-small is-light" hx-post="/chats/${cid}/archive" hx-target="#main-view" hx-vals='{"archived":"${chat.archived ? '0' : '1'}"}'>${chat.archived ? 'Restore' : 'Archive'}</button>
-          <button type="button" class="button is-small is-danger is-light" hx-post="/chats/${cid}/delete" hx-target="#main-view" hx-confirm="Delete conversation '${HtmlEscaper.esc(chat.title)}'?">${LayoutViews.icon('trash')}</button>
+          <button type="button" class="button is-small is-danger is-light" aria-label="Delete conversation" title="Delete conversation" hx-post="/chats/${cid}/delete" hx-target="#main-view" hx-confirm="Delete conversation '${HtmlEscaper.esc(chat.title)}'?">${LayoutViews.icon('trash')}</button>
         </div>
       </div>
     </div>
@@ -329,6 +329,10 @@ class ChatViews {
             sb << '<p class="meta">Waiting for first token…</p>'
         }
 
+        if (msg.state == 'done' && msg.finishReason in ['length', 'max_tokens']) {
+            String detail = msg.content?.trim() ? 'The answer may be incomplete.' : 'The model produced no final answer.'
+            sb << """<p class="notification is-warning is-light mt-2" role="status">Output limit reached. $detail Increase the output token limit or ask for a shorter answer.</p>"""
+        }
         if (msg.state == 'error' && msg.errorMessage) {
             sb << "<div class=\"notification is-danger is-light mt-2\">${LayoutViews.icon('exclamation-triangle')}&nbsp;${HtmlEscaper.esc(msg.errorMessage)}</div>"
         }

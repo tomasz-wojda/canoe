@@ -178,6 +178,21 @@ class CanoeServerContractAndPerfTest {
     }
 
     @Test
+    void outputLimitExplainsMissingAndPartialAnswers() {
+        for (String reason : ['length', 'max_tokens']) {
+            def msg = new canoe.domain.ChatMessage(state:'done', finishReason:reason, reasoning:'working')
+            String empty = canoe.views.ChatViews.assistantBodyHtml(msg)
+            assert empty.contains('Output limit reached')
+            assert empty.contains('no final answer')
+            msg.content = 'Part of an answer'
+            String partial = canoe.views.ChatViews.assistantBodyHtml(msg)
+            assert partial.contains('Part of an answer') && partial.contains('may be incomplete')
+            msg.finishReason = 'stop'
+            assert !canoe.views.ChatViews.assistantBodyHtml(msg).contains('Output limit reached')
+        }
+    }
+
+    @Test
     void truncatedReplyPersistsPartialError() {
         Map chat = mockChat()
         sendTurn(chat, 'truncateBody')

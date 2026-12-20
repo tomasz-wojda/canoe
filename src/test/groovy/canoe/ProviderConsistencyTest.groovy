@@ -34,6 +34,21 @@ class ProviderConsistencyTest {
     }
 
     @Test
+    void discoveryPreservesManualAndDisabledSelectionsAcrossRefreshes() {
+        def saved = providers.saveConnection(draft + [models: [
+            [id:'manual', name:'My label'], [id:'disabled', source:'discovered', enabled:false]
+        ]])
+        def repo = new ProviderRepository(db)
+        repo.replaceDiscoveredModels(saved.id, [[id:'manual'], [id:'disabled'], [id:'old']])
+        repo.replaceDiscoveredModels(saved.id, [[id:'manual'], [id:'new']])
+        repo.replaceDiscoveredModels(saved.id, [[id:'manual'], [id:'disabled'], [id:'new']])
+        def models = providers.findConnection(saved.id).models
+        assert models.find { it.id == 'manual' }.name == 'My label'
+        assert !models.find { it.id == 'disabled' }.enabled
+        assert providers.listSelectableModels()*.modelId.sort() == ['manual','new']
+    }
+
+    @Test
     void failedVaultWriteLeavesOriginalDestinationAndKey() {
         def saved = providers.saveConnection(draft)
         // Force a real filesystem error by making the parent a regular file.
