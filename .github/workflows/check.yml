@@ -1,0 +1,47 @@
+name: Canoe release checks
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        java: ['21', '26']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that local state stays out of Git
+        shell: bash
+        run: |
+          for file in .canoe/secrets/providers.secrets.json .canoe/canoe.sqlite .gradle/foo build/canoe.classpath .vscode/settings.json repos/test; do
+            git check-ignore -q "$file" || exit 1
+          done
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '${{ matrix.java }}'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test and package (POSIX)
+        if: runner.os != 'Windows'
+        run: ./gradlew check streamSoak installDist distZip --no-daemon
+      - name: Test and package (Windows)
+        if: runner.os == 'Windows'
+        run: .\gradlew.bat check streamSoak installDist distZip --no-daemon
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install browser test driver
+        run: npm install --prefix build/browser --ignore-scripts --no-save --no-audit --no-fund playwright-core@1.58.2
+      - name: Test Chrome with isolated data and a loopback provider
+        run: node src/test/browser/smoke.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tests-${{ matrix.os }}-${{ matrix.java }}
+          path: build/reports/tests/test/

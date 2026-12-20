@@ -16,8 +16,6 @@ class StreamCoalescer {
     private final String metaEventName
     private long lastBodySentAt = 0L
     private long lastMetaSentAt = 0L
-    private String pendingBodyHtml = null
-    private String pendingMetaHtml = null
 
     /**
      * Constructs a StreamCoalescer scoped to one streaming assistant message ID.
@@ -43,9 +41,6 @@ class StreamCoalescer {
             // EventHub.broadcast pushes single-line SSE frame to tabs on this profile
             hub.broadcast(profileId, bodyEventName, rendered)
             lastBodySentAt = now
-            pendingBodyHtml = null
-        } else {
-            pendingBodyHtml = bodyHtmlSupplier.call()
         }
     }
 
@@ -60,9 +55,6 @@ class StreamCoalescer {
             String rendered = metaHtmlSupplier.call()
             hub.broadcast(profileId, metaEventName, rendered)
             lastMetaSentAt = now
-            pendingMetaHtml = null
-        } else {
-            pendingMetaHtml = metaHtmlSupplier.call()
         }
     }
 
@@ -72,8 +64,6 @@ class StreamCoalescer {
      * Output: void.
      */
     synchronized void flushFinal(String finalBodyHtml, String finalMetaHtml) {
-        pendingBodyHtml = null
-        pendingMetaHtml = null
         if (finalBodyHtml != null) {
             hub.broadcast(profileId, bodyEventName, finalBodyHtml)
             lastBodySentAt = System.currentTimeMillis()

@@ -43,6 +43,32 @@ class ChatController {
         // Register static '/chats/search' before parameterized '/chats/{chatId}'
         app.post('/chats') { Context ctx -> handleCreateChat(ctx) }
         app.get('/chats/search') { Context ctx -> handleSearchChats(ctx) }
+        app.get('/chats/archived') { Context ctx ->
+            Profile active = ProfileSession.active(ctx)
+            SecurityGuards.sendHtml(ctx, ChatViews.archivedList(chatService.archivedChats(active.id)))
+        }
+        app.post('/chats/{chatId}/archive') { Context ctx ->
+            Profile active = ProfileSession.active(ctx)
+            Chat chat = requireOwnedChat(active, ctx.pathParam('chatId'))
+            String value = ctx.formParam('archived')
+            if (!(value in ['0', '1'])) throw new ValidationException('Choose archive or restore.')
+            boolean archive = value == '1'
+            chatService.setArchived(chat.id, archive)
+            String selected = archive ? null : chat.id
+            ctx.header('HX-Push-Url', archive ? '/chat' : '/chat?chatId=' + chat.id)
+            pageController.broadcastSidebar(active, selected)
+            SecurityGuards.sendHtml(ctx, pageController.renderChatTabFragment(active, selected))
+        }
+        // Recover a final SSE update missed before the browser installed its swap targets.
+        app.get('/chats/{chatId}/messages/{messageId}') { Context ctx ->
+            Chat chat = requireOwnedChat(ProfileSession.active(ctx), ctx.pathParam('chatId'))
+            ChatMessage msg = chatService.findMessage(chat.id, ctx.pathParam('messageId'))
+            if (msg.state == 'streaming' && !msg.content && !msg.reasoning) {
+                ctx.status(204)
+            } else {
+                SecurityGuards.sendHtml(ctx, ChatViews.messageArticle(msg, msg.state == "streaming"))
+            }
+        }
         app.get('/chats/{chatId}') { Context ctx -> handleGetChat(ctx) }
         app.post('/chats/{chatId}/messages') { Context ctx -> handlePostMessage(ctx) }
         app.post('/chats/{chatId}/stop') { Context ctx -> handleStopChat(ctx) }
@@ -135,7 +161,7 @@ class ChatController {
     void handleStopChat(Context ctx) {
         Profile active = ProfileSession.active(ctx)
         Chat chat = requireOwnedChat(active, ctx.pathParam('chatId'))
-        // ChatService.stopTurn flips the AtomicBoolean abort flag watched by SseLineReader
+        // Stop cancels pending HTTP work and closes a response already being read.
         boolean stopped = chatService.stopTurn(chat.id)
         String msg = stopped ? 'Generation stopped.' : 'No active generation to stop.'
         String noticeHtml = LayoutViews.notice(true, msg, stopped ? 'is-warning' : 'is-link')

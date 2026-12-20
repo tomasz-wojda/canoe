@@ -62,6 +62,9 @@
 |---|---|---|---|
 | `POST /chats` | `projectId?` (empty/omitted = Quick Chat) | `200 text/html` (new empty Chat stage in `#chat-stage` + `HX-Push-Url: /chat?chatId={id}`) | `sidebar-chats` |
 | `GET /chats/search` | `q` | `200 text/html` (filtered `#sidebar-chats` via SQLite `FTS5`) | none |
+| `GET /chats/archived` | none | Restore controls for the current profile | none |
+| `POST /chats/{chatId}/archive` | `archived` (1 archive, 0 restore) | Updated workspace. Active turns return 409. Archived chats are hidden from search and must be restored before sending. | sidebar-chats |
+| `GET /chats/{chatId}/messages/{messageId}` | none | Current message fragment for the owning profile. Returns 204 while waiting for the first token. Used to recover missed stream events. | none |
 | `GET /chats/{chatId}` | none | `200 text/html` (`#chat-stage` transcript + composer + Effective Prompt Inspector) | none |
 | `POST /chats/{chatId}/messages` | `content`, `modelRef?`, `thinkingEffort?` | `200 text/html` (appended user message + streaming assistant placeholder `<article id="msg-{aid}">`) | `msg-{aid}-body`, `msg-{aid}-meta`, `top-status`, `sidebar-chats`, `dash-*` |
 | `POST /chats/{chatId}/stop` | none | `200 text/html` (`#notice` `"Generation stopped"`) | `msg-{aid}-body`, `msg-{aid}-meta`, `top-status`, `dash-*` |

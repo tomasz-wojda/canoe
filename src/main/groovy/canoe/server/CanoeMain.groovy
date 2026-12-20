@@ -83,7 +83,7 @@ class CanoeMain {
         config.logsDir().mkdirs()
 
         SqliteDatabase db = new SqliteDatabase(config.sqliteFile())
-        // SchemaMigrator.migrateAndSeed creates schema v1 tables, FTS5 index, and Default/LM Studio seeds
+        // SchemaMigrator.migrateAndSeed creates schema v2 tables, FTS5 index, and Default/LM Studio seeds
         SchemaMigrator.migrateAndSeed(db)
 
         SecretVault secretVault = new SecretVault(config.secretsFile())
@@ -196,8 +196,23 @@ class CanoeMain {
             return
         }
 
-        CanoeServer server = createServer(config)
-        server.start(config.port)
+        // Own the data directory before recovering interrupted work or opening the vault.
+        config.dataDir.mkdirs()
+        def lockFile = new RandomAccessFile(new File(config.dataDir, 'server.lock'), 'rw')
+        def lock = lockFile.channel.tryLock()
+        if (lock == null) {
+            lockFile.close()
+            throw new IllegalStateException('Another Canoe process owns this data directory.')
+        }
+        CanoeServer server
+        try {
+            server = createServer(config)
+            recoverInterruptedTurns(new SqliteDatabase(config.sqliteFile()))
+            server.start(config.port)
+        } catch (Throwable failure) {
+            lockFile.close()
+            throw failure
+        }
         int boundPort = server.port()
         long myPid = ProcessHandle.current().pid()
         String url = "http://127.0.0.1:${boundPort}"
@@ -210,7 +225,12 @@ class CanoeMain {
             started_at: Instant.now().toString()
         ]
         // AtomicFiles.writeAtomic writes .canoe/server.json safely on Windows and POSIX
-        AtomicFiles.writeAtomic(config.serverSessionFile(), JsonOutput.prettyPrint(JsonOutput.toJson(sessionRecord)) + '\n', true)
+        try {
+            AtomicFiles.writeAtomic(config.serverSessionFile(), JsonOutput.prettyPrint(JsonOutput.toJson(sessionRecord)) + '\n', true)
+        } catch (Throwable failure) {
+            try { server.stop() } finally { lockFile.close() }
+            throw failure
+        }
 
         Runtime.runtime.addShutdownHook(new Thread({
             try {
@@ -224,11 +244,20 @@ class CanoeMain {
                 }
             } catch (Exception ignored) {
             }
+            lockFile.close()
         }, 'canoe-shutdown-hook'))
 
         println("Canoe running on ${url} (PID ${myPid}, data: ${config.dataDir.absolutePath})")
         if (config.autoOpenBrowser) {
             openBrowser(url)
+        }
+    }
+
+    // Called only by the single CLI instance holding the workspace lock.
+    static void recoverInterruptedTurns(SqliteDatabase db) {
+        db.withTransaction { sql ->
+            sql.executeUpdate("UPDATE chat_messages SET state='error', finish_reason='error', error_code='interrupted', error_message='Generation interrupted by a server restart.' WHERE role='assistant' AND state='streaming'")
+            sql.executeUpdate("UPDATE request_telemetry SET state='error', finish_reason='interrupted', finished_at=? WHERE finished_at IS NULL", [Instant.now().toString()])
         }
     }
 
@@ -273,9 +302,9 @@ class CanoeMain {
     static int runStop(CanoeConfig config) {
         Map existing = inspectExistingSession(config)
         if (!existing.running) {
-            File stale = config.serverSessionFile()
-            if (stale.isFile()) {
-                stale.delete()
+            if (config.serverSessionFile().isFile()) {
+                println('Could not verify the recorded Canoe process. No process was stopped.')
+                return 1
             }
             println('Canoe is already stopped.')
             return 0
@@ -286,12 +315,13 @@ class CanoeMain {
         if (handleOpt.isPresent()) {
             ProcessHandle handle = handleOpt.get()
             handle.destroy()
-            long deadline = System.currentTimeMillis() + 4000L
+            long deadline = System.currentTimeMillis() + 10000L
             while (handle.isAlive() && System.currentTimeMillis() < deadline) {
                 Thread.sleep(80L)
             }
             if (handle.isAlive()) {
-                handle.destroyForcibly()
+                println('Canoe is still shutting down. Check status again before restarting.')
+                return 1
             }
         }
         File sf = config.serverSessionFile()
@@ -329,8 +359,9 @@ class CanoeMain {
         }
 
         Map health = probeHealthz(checkPort)
-        if (health != null && health.status == 'ok') {
-            long healthPid = (health.pid instanceof Number) ? ((Number) health.pid).longValue() : (recordedPid ?: -1L)
+        if (health?.status == 'ok' && health.app == 'canoe' && health.port == checkPort &&
+                recordedPid != null && recordedPid > 0 && health.pid == recordedPid) {
+            long healthPid = recordedPid
             return [running: true, pid: healthPid, port: checkPort, health: health]
         }
         return [running: false, pid: recordedPid, port: checkPort, health: null]

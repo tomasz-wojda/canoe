@@ -8,7 +8,6 @@ package canoe.providers
 
 import canoe.domain.ProviderConnection
 import canoe.domain.ValidationException
-import java.util.concurrent.atomic.AtomicBoolean
 
 class ProviderGateway {
     final LlmHttpClient httpClient
@@ -86,28 +85,35 @@ class ProviderGateway {
 
     /**
      * Streams a chat completion through the protocol adapter matching conn.protocol.
-     * Inputs: conn (ProviderConnection), apiKey (String), request (Map), cancelled (AtomicBoolean), onFrame (Closure).
+     * Inputs: conn (ProviderConnection), apiKey (String), request (Map), cancelled (StreamControl), onFrame (Closure).
      * Output: void.
      */
     void streamChat(
         ProviderConnection conn,
         String apiKey,
         Map request,
-        AtomicBoolean cancelled,
+        StreamControl cancelled,
         Closure onFrame
     ) {
-        switch (conn?.protocol) {
-            case 'anthropic':
-                anthropic.streamChat(conn, apiKey, request, cancelled, onFrame)
-                break
-            case 'openai-responses':
-                openAiResponses.streamChat(conn, apiKey, request, cancelled, onFrame)
-                break
-            case 'openai-chat':
-                openAiChat.streamChat(conn, apiKey, request, cancelled, onFrame)
-                break
-            default:
-                throw new ValidationException("Unsupported provider protocol: ${conn?.protocol}")
+        try {
+            switch (conn?.protocol) {
+                case 'anthropic':
+                    anthropic.streamChat(conn, apiKey, request, cancelled, onFrame)
+                    break
+                case 'openai-responses':
+                    openAiResponses.streamChat(conn, apiKey, request, cancelled, onFrame)
+                    break
+                case 'openai-chat':
+                    openAiChat.streamChat(conn, apiKey, request, cancelled, onFrame)
+                    break
+                default:
+                    throw new ValidationException("Unsupported provider protocol: ${conn?.protocol}")
+            }
+        } finally {
+            cancelled.seal()
+            if (cancelled.timedOut()) {
+                throw new LlmHttpClient.ProviderHttpException(504, 'timeout', 'The model stream exceeded its deadline.')
+            }
         }
     }
 }

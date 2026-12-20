@@ -17,7 +17,7 @@ import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
+import canoe.providers.StreamControl
 import org.junit.Assert
 import org.junit.Test
 
@@ -121,7 +121,7 @@ class ProviderGatewayProtocolTest {
                 modelId: 'kimi-k3.1-pro',
                 systemPrompt: 'SYS',
                 userMessage: 'Hi'
-            ], new AtomicBoolean(false)) { LlmStreamFrame f ->
+            ], new StreamControl()) { LlmStreamFrame f ->
                 if (f.kind == LlmStreamFrame.REASONING) chatReasoning << f.text
                 if (f.kind == LlmStreamFrame.DELTA) chatText << f.text
                 if (f.kind == LlmStreamFrame.DONE) chatDone = f
@@ -134,7 +134,7 @@ class ProviderGatewayProtocolTest {
             // Test 2: 401 error body echoing secret MUST NOT appear in exception message
             boolean secretScrubbed = false
             try {
-                gateway.streamChat(kimiConn, 'bad-secret-echo', [modelId: 'kimi-k3.1-pro', userMessage: 'Hi'], new AtomicBoolean(false)) { }
+                gateway.streamChat(kimiConn, 'bad-secret-echo', [modelId: 'kimi-k3.1-pro', userMessage: 'Hi'], new StreamControl()) { }
             } catch (LlmHttpClient.ProviderHttpException expected) {
                 Assert.assertFalse(expected.message.contains('bad-secret-echo'))
                 Assert.assertEquals('auth_error', expected.errorCode)
@@ -153,7 +153,7 @@ class ProviderGatewayProtocolTest {
             StringBuilder oaiReason = new StringBuilder()
             StringBuilder oaiText = new StringBuilder()
             LlmStreamFrame oaiDone = null
-            gateway.streamChat(oaiConn, 'sk-oai', [modelId: 'o3', userMessage: 'Solve', thinkingEffort: 'high'], new AtomicBoolean(false)) { LlmStreamFrame f ->
+            gateway.streamChat(oaiConn, 'sk-oai', [modelId: 'o3', userMessage: 'Solve', thinkingEffort: 'high'], new StreamControl()) { LlmStreamFrame f ->
                 if (f.kind == LlmStreamFrame.REASONING) oaiReason << f.text
                 if (f.kind == LlmStreamFrame.DELTA) oaiText << f.text
                 if (f.kind == LlmStreamFrame.DONE) oaiDone = f
@@ -174,13 +174,13 @@ class ProviderGatewayProtocolTest {
             List<Map> anthModels = gateway.discoverModels(anthConn, 'sk-ant')
             Assert.assertEquals(2, anthModels.size())
 
-            AtomicBoolean cancelFlag = new AtomicBoolean(false)
+            StreamControl cancelFlag = new StreamControl()
             StringBuilder partialAnth = new StringBuilder()
             LlmStreamFrame cancelDone = null
             gateway.streamChat(anthConn, 'sk-ant', [modelId: 'claude-sonnet-4-5', userMessage: 'SLOW_STREAM'], cancelFlag) { LlmStreamFrame f ->
                 if (f.kind == LlmStreamFrame.DELTA) {
                     partialAnth << f.text
-                    cancelFlag.set(true)
+                    cancelFlag.cancel()
                 }
                 if (f.kind == LlmStreamFrame.DONE) cancelDone = f
             }

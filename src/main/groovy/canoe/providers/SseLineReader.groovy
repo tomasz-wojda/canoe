@@ -1,79 +1,70 @@
 /*
  * File: src/main/groovy/canoe/providers/SseLineReader.groovy
- * Purpose: Parses upstream UTF-8 Server-Sent Events (SSE) streams line-by-line with a 4 MiB
- *          event-size admission bound and instant stream closure upon user cancellation.
+ * Purpose: Bound SSE framing before decoding UTF-8 or accumulating data fields.
  */
 package canoe.providers
 
-import java.io.BufferedReader
-import java.io.InputStream
-import java.io.InputStreamReader
+import groovy.transform.CompileStatic
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.atomic.AtomicBoolean
 
-class SseLineReader {
-    static final int MAX_EVENT_CHARS = 4 * 1024 * 1024
+@CompileStatic
+final class SseLineReader {
+    static final int MAX_EVENT_BYTES = 4 * 1024 * 1024
 
-    /**
-     * Consumes an upstream SSE InputStream, invoking onEvent(String eventType, String dataPayload)
-     * whenever a blank line or EOF terminates a buffered SSE frame.
-     * Inputs: stream (InputStream), cancelled (AtomicBoolean cancellation flag), onEvent (Closure(String, String)).
-     * Output: void.
-     */
-    static void readEvents(InputStream stream, AtomicBoolean cancelled, Closure onEvent) {
-        if (stream == null) {
-            return
-        }
-        BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8), 16384)
-        String currentEvent = 'message'
-        List<String> dataLines = []
-        int bufferedChars = 0
-
+    // A true callback result is a protocol terminal event. Do not wait for socket EOF.
+    static boolean readEvents(InputStream stream, StreamControl control, Closure onEvent) {
+        byte[] chunk = new byte[8192]
+        ByteArrayOutputStream line = new ByteArrayOutputStream()
+        StringBuilder data = new StringBuilder()
+        String event = 'message'
+        int size = 0
+        boolean cr = false
+        boolean first = true
         try {
-            String rawLine
-            while ((rawLine = reader.readLine()) != null) {
-                if (cancelled != null && cancelled.get()) {
-                    break
-                }
-                if (rawLine.isEmpty()) {
-                    if (!dataLines.isEmpty()) {
-                        String payload = dataLines.join('\n')
-                        dataLines.clear()
-                        bufferedChars = 0
-                        onEvent.call(currentEvent, payload)
+            while (!control.get()) {
+                int count = stream.read(chunk)
+                if (count < 0) break
+                for (int i = 0; i < count; i++) {
+                    int next = chunk[i] & 255
+                    if (cr && next == 10) {
+                        cr = false
+                        continue
                     }
-                    currentEvent = 'message'
-                    continue
-                }
-                if (rawLine.startsWith(':')) {
-                    // SSE comment / heartbeat frame
-                    continue
-                }
-                if (rawLine.startsWith('event:')) {
-                    currentEvent = rawLine.substring(6).trim() ?: 'message'
-                    continue
-                }
-                if (rawLine.startsWith('data:')) {
-                    String part = rawLine.substring(5)
-                    if (part.startsWith(' ')) {
-                        part = part.substring(1)
+                    cr = next == 13
+                    if (++size > MAX_EVENT_BYTES) {
+                        throw new IOException('The model API sent an SSE event exceeding 4 MiB.')
                     }
-                    bufferedChars += part.length()
-                    if (bufferedChars > MAX_EVENT_CHARS) {
-                        throw new IllegalStateException('The model API sent an oversized stream event exceeding 4 MiB.')
+                    if (!cr && next != 10) {
+                        line.write(next)
+                        continue
                     }
-                    dataLines << part
+                    String field = line.toString(StandardCharsets.UTF_8)
+                    line.reset()
+                    if (first && field.startsWith('\uFEFF')) field = field.substring(1)
+                    first = false
+                    if (field.isEmpty()) {
+                        if (control.get()) return false
+                        if (data.length() && Boolean.TRUE.equals(onEvent.call(event, data.substring(1)))) return true
+                        data.setLength(0)
+                        size = 0
+                        event = 'message'
+                    } else if (field.startsWith('event:')) {
+                        event = field.substring(6).trim()
+                    } else if (field.startsWith('data:') || field == 'data') {
+                        data.append('\n')
+                        if (field.length() > 5) data.append(field.substring(field.startsWith('data: ') ? 6 : 5))
+                    }
                 }
             }
-
-            if ((cancelled == null || !cancelled.get()) && !dataLines.isEmpty()) {
-                onEvent.call(currentEvent, dataLines.join('\n'))
-            }
+            // An unterminated event is incomplete and cannot prove success.
+            return false
         } finally {
-            try {
-                stream.close()
-            } catch (Exception ignored) {
-            }
+            try { stream.close() } catch (IOException ignored) {}
         }
+    }
+
+    static LlmHttpClient.ProviderHttpException incomplete() {
+        return new LlmHttpClient.ProviderHttpException(502, 'incomplete_stream',
+            'The provider stream ended without a valid completion event. Partial output may be missing.')
     }
 }

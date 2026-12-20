@@ -143,13 +143,13 @@
     }
 
     // Composer Enter-to-send (Shift+Enter inserts newline)
-    if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.metaKey) {
       if (event.target && event.target.id === 'chat-composer-input') {
         var val = (event.target.value || '').trim();
         var form = document.getElementById('chat-composer-form');
         if (val && form && window.htmx) {
           event.preventDefault();
-          window.htmx.trigger(form, 'submit');
+          form.requestSubmit();
         }
         return;
       }
@@ -161,7 +161,7 @@
         slot.innerHTML = '';
         return;
       }
-      if (isFormInput(event.target)) {
+      if (isFormInput(event.target) && event.target.id !== 'chat-composer-input') {
         event.target.blur();
         return;
       }
@@ -194,7 +194,11 @@
   document.body.addEventListener('htmx:afterRequest', function (event) {
     if (event.detail && event.detail.elt && event.detail.elt.id === 'chat-composer-form' && event.detail.successful) {
       var input = document.getElementById('chat-composer-input');
-      if (input) { input.value = ''; }
+      if (input && input.form === event.detail.elt) {
+        input.value = '';
+        var hint = document.querySelector('#chat-transcript [data-empty-chat]');
+        if (hint) { hint.remove(); }
+      }
       syncTranscriptScroll(true);
     }
   });

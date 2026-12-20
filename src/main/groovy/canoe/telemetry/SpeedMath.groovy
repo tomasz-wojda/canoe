@@ -36,6 +36,10 @@ class SpeedMath {
         if (text == null || text.isEmpty()) {
             return 0
         }
-        return Math.max(1, (int) Math.ceil(text.length() / 3.8d))
+        return estimateLength(text.length())
+    }
+
+    static int estimateLength(int length) {
+        return (int) Math.ceil(length / 3.8d)
     }
 }
