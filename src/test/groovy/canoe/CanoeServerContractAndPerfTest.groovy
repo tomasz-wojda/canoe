@@ -85,11 +85,161 @@ class CanoeServerContractAndPerfTest {
      */
     @After
     void tearDown() {
+        resumeMock.countDown()
         server?.stop()
         mockLlmServer?.stop(0)
         if (tempRoot != null && tempRoot.exists()) {
             tempRoot.deleteDir()
         }
+    }
+
+    private final CountDownLatch stalled = new CountDownLatch(1)
+    private final CountDownLatch resumeMock = new CountDownLatch(1)
+
+    @Test
+    void startupRecoveryRepairsOnlyUnfinishedRows() {
+        def db = new canoe.db.SqliteDatabase(config.sqliteFile())
+        def chats = new canoe.db.ChatRepository(db)
+        def metrics = new canoe.db.TelemetryRepository(db)
+        String id = extractChatId(sendFormPost('/chats', [:]))
+        chats.appendMessage([chatId: id, role: 'user', content: 'Keep me'])
+        chats.appendMessage([chatId: id, role: 'assistant', state: 'streaming'])
+        metrics.recordStart([chatId: id])
+        CanoeMain.recoverInterruptedTurns(db)
+        CanoeMain.recoverInterruptedTurns(db)
+        assert chats.listMessages(id)*.state == ['done', 'error']
+        assert chats.listMessages(id).last().errorCode == 'interrupted'
+        assert metrics.listRecent().first().state == 'error'
+    }
+
+    private Map mockChat() {
+        def saved = sendFormPost('/providers/save', [kind: 'custom', name: 'Regression',
+            baseUrl: "http://127.0.0.1:$mockLlmPort/v1", protocol: 'openai-chat', manualModelId: 'regression'])
+        assert saved.statusCode() == 200
+        String cid = (saved.body() =~ /\/providers\/(conn_[a-f0-9]+)\/test/)[0][1]
+        return [id: extractChatId(sendFormPost('/chats', [:])), modelRef: cid + '::regression']
+    }
+
+    private void sendTurn(Map chat, String text) {
+        assert sendFormPost("/chats/$chat.id/messages", [content: text, modelRef: chat.modelRef]).statusCode() == 200
+    }
+
+    @Test
+    void disabledModelCannotBeSubmittedByReference() {
+        Map chat = mockChat()
+        def db = new canoe.db.SqliteDatabase(config.sqliteFile())
+        db.withSql { sql ->
+            sql.executeUpdate("UPDATE provider_models SET enabled=0 WHERE model_id='regression'")
+        }
+        assert sendFormPost("/chats/$chat.id/messages", [content: 'blocked', modelRef: chat.modelRef]).statusCode() == 400
+        assert server.chatService.listMessages(chat.id).empty
+        assert capturedUpstreamRequests.empty
+    }
+
+    @Test
+    void stopWhileWaitingForHeaders() {
+        Map chat = mockChat()
+        sendTurn(chat, 'stallHeaders')
+        assert stalled.await(3, TimeUnit.SECONDS)
+        assert sendFormPost("/chats/$chat.id/stop", [:]).statusCode() == 200
+        assert server.awaitChatCompletion(chat.id, 2000L)
+        assert server.chatService.listMessages(chat.id).last().finishReason == 'cancelled'
+    }
+
+    @Test
+    void stopAfterPartialDeltaClosesBlockedRead() {
+        Map chat = mockChat()
+        Map stream = watchEvents(client, 'partialMarker')
+        try {
+            sendTurn(chat, 'stallBody')
+            assert stream.received.get(4, TimeUnit.SECONDS).contains('partialMarker')
+            def pending = server.chatService.listMessages(chat.id).last()
+            assert sendGet("/chats/$chat.id/messages/$pending.id").body().contains('partialMarker')
+            assert sendFormPost("/chats/$chat.id/stop", [:]).statusCode() == 200
+            assert server.awaitChatCompletion(chat.id, 2000L)
+            def msg = server.chatService.listMessages(chat.id).last()
+            assert msg.content == 'partialMarker'
+            assert msg.state == 'cancelled' && msg.finishReason == 'cancelled'
+            assert sendGet("/chats/$chat.id/messages/$msg.id").body().contains('Cancelled')
+        } finally {
+            stream.input.close()
+        }
+    }
+
+    @Test
+    void deleteDuringGenerationWaitsForCleanup() {
+        Map chat = mockChat()
+        sendTurn(chat, 'stallBody')
+        assert stalled.await(3, TimeUnit.SECONDS)
+        assert sendFormPost("/chats/$chat.id/delete", [:]).statusCode() == 200
+        assert !server.chatService.isStreaming(chat.id)
+        assert !server.chatService.findChat(chat.id)
+        assert server.chatService.listMessages(chat.id).empty
+    }
+
+    @Test
+    void truncatedReplyPersistsPartialError() {
+        Map chat = mockChat()
+        sendTurn(chat, 'truncateBody')
+        assert server.awaitChatCompletion(chat.id)
+        def msg = server.chatService.listMessages(chat.id).last()
+        assert msg.content == 'partialMarker'
+        assert msg.state == 'error' && msg.errorCode == 'incomplete_stream'
+    }
+
+    @Test
+    void rejectedAssistantInsertRollsBackUserMessageAndSearchIndex() {
+        Map chat = mockChat()
+        def db = new canoe.db.SqliteDatabase(config.sqliteFile())
+        db.withSql { sql ->
+            sql.execute("CREATE TRIGGER reject_assistant BEFORE INSERT ON chat_messages WHEN NEW.role='assistant' BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+        }
+        assert sendFormPost("/chats/$chat.id/messages", [content: 'failedInsert', modelRef: chat.modelRef]).statusCode() == 500
+        assert server.chatService.listMessages(chat.id).empty
+        assert !sendGet('/chats/search?q=failedInsert').body().contains(chat.id)
+        assert !server.chatService.isStreaming(chat.id)
+        assert capturedUpstreamRequests.empty
+    }
+
+    @Test
+    void failedMessageAndTelemetryWritesReleaseTurnForRetry() {
+        Map chat = mockChat()
+        def db = new canoe.db.SqliteDatabase(config.sqliteFile())
+        db.withSql { sql ->
+            sql.execute("CREATE TRIGGER fail_reply BEFORE UPDATE OF content ON chat_messages BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+            sql.execute("CREATE TRIGGER fail_metrics BEFORE UPDATE ON request_telemetry BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+        }
+        sendTurn(chat, 'first')
+        assert server.awaitChatCompletion(chat.id)
+        assert !server.chatService.isStreaming(chat.id)
+        assert server.chatService.listMessages(chat.id).last().errorCode == 'storage_error'
+        assert new JsonSlurper().parseText(sendGet('/healthz').body()).active_streams == 0
+        db.withSql { sql ->
+            sql.execute('DROP TRIGGER fail_reply')
+            sql.execute('DROP TRIGGER fail_metrics')
+        }
+        sendTurn(chat, 'retry')
+        assert server.awaitChatCompletion(chat.id)
+        assert server.chatService.listMessages(chat.id).last().state == 'done'
+    }
+
+    @Test
+    void archiveHidesFromSearchAndRestorePreservesHistoryAndOwnership() {
+        Map chat = mockChat()
+        sendTurn(chat, 'archivemarker')
+        assert server.awaitChatCompletion(chat.id)
+        assert sendFormPost("/chats/$chat.id/archive", [archived: '1']).statusCode() == 200
+        assert !sendGet('/chats/search?q=archivemarker').body().contains(chat.id)
+        assert !sendGet('/chat').body().contains(chat.id)
+        assert sendGet('/chats/archived').body().contains(chat.id)
+        assert sendFormPost("/chats/$chat.id/messages", [content: 'blocked']).statusCode() == 409
+        assert sendFormPost('/profiles', [name: 'Unrelated']).statusCode() == 200
+        assert !sendGet('/chats/archived').body().contains(chat.id)
+        assert sendFormPost("/chats/$chat.id/archive", [archived: '0']).statusCode() == 400
+        assert sendFormPost('/profiles/switch', [profileId: 'prof_default']).statusCode() == 200
+        assert sendFormPost("/chats/$chat.id/archive", [archived: '0']).body().contains('line_one')
+        assert sendGet('/chats/search?q=archivemarker').body().contains(chat.id)
+        assert capturedUpstreamRequests.size() == 1
     }
 
     /** Open an SSE stream and collect frames through a known, ordered marker. */
@@ -733,10 +883,25 @@ class CanoeServerContractAndPerfTest {
                 body: parsed
             ])
 
+            String prompt = parsed.messages.last().content
+            if (prompt == 'stallHeaders') {
+                stalled.countDown()
+                resumeMock.await(12, TimeUnit.SECONDS)
+                ex.close()
+                return
+            }
             ex.responseHeaders.add('Content-Type', 'text/event-stream; charset=utf-8')
             ex.sendResponseHeaders(200, 0)
             OutputStream out = ex.responseBody
 
+            if (prompt in ['stallBody', 'truncateBody']) {
+                out.write('data: {"choices":[{"delta":{"content":"partialMarker"}}]}\n\n'.getBytes('UTF-8'))
+                out.flush()
+                stalled.countDown()
+                if (prompt == 'stallBody') resumeMock.await(12, TimeUnit.SECONDS)
+                ex.close()
+                return
+            }
             List<String> frames = [
                 'data: {"choices":[{"delta":{"reasoning_content":"Analyzing structure...\\nStep 2."}}]}\n\n',
                 'data: {"choices":[{"delta":{"content":"Here is code:\\n```groovy\\ndef line_one() {\\n    return 42\\n}\\n```"}}]}\n\n',

@@ -42,6 +42,13 @@ class ChatRepository {
         }
     }
 
+    List<Chat> listArchived(String profileId) {
+        return db.withSql { Sql sql ->
+            sql.rows('SELECT * FROM chats WHERE profile_id = ? AND archived = 1 ORDER BY updated_at DESC',
+                [profileId]).collect { Chat.fromRow(it) }
+        }
+    }
+
     /**
      * Searches Chats within a Profile by title and message content using SQLite FTS5 prefix queries.
      * Inputs: profileId (String), rawQuery (String search input).
@@ -57,7 +64,7 @@ class ChatRepository {
                 SELECT DISTINCT c.*
                 FROM chats c
                 JOIN chat_search_fts f ON f.chat_id = c.id
-                WHERE c.profile_id = ? AND f.profile_id = ? AND chat_search_fts MATCH ?
+                WHERE c.archived = 0 AND c.profile_id = ? AND f.profile_id = ? AND chat_search_fts MATCH ?
                 ORDER BY c.pinned DESC, c.updated_at DESC
                 LIMIT 50
             ''', [profileId, profileId, ftsExpr])
@@ -195,6 +202,23 @@ class ChatRepository {
      * Output: Persisted ChatMessage.
      */
     ChatMessage appendMessage(Map params) {
+        String id = db.withTransaction { Sql sql -> insertMessage(sql, params) }
+        return findMessageById(id)
+    }
+
+    // A turn cannot leave a lone user message if inserting the assistant placeholder fails.
+    List<ChatMessage> appendTurn(Map user, Map assistant, String openingTitle) {
+        List ids = db.withTransaction { Sql sql ->
+            if (openingTitle && sql.executeUpdate('UPDATE chats SET title = ? WHERE id = ? AND title_custom = 0',
+                    [openingTitle, user.chatId])) {
+                sql.executeUpdate('UPDATE chat_search_fts SET title = ? WHERE chat_id = ?', [openingTitle, user.chatId])
+            }
+            [insertMessage(sql, user), insertMessage(sql, assistant)]
+        }
+        return ids.collect { findMessageById(it) }
+    }
+
+    private static String insertMessage(Sql sql, Map params) {
         String chatId = params.chatId?.toString()
         // Ids.newId('msg') generates a unique msg_<12hex> identifier
         String msgId = params.id?.toString() ?: Ids.newId('msg')
@@ -203,36 +227,34 @@ class ChatRepository {
         String content = (params.content ?: '').toString()
         String now = Instant.now().toString()
 
-        db.withTransaction { Sql sql ->
-            GroovyRowResult chatRow = sql.firstRow('SELECT profile_id, title FROM chats WHERE id = ?', [chatId])
-            if (chatRow == null) {
-                throw new ValidationException('Chat does not exist.')
-            }
-            GroovyRowResult maxSeq = sql.firstRow(
-                'SELECT COALESCE(MAX(seq), 0) AS max_seq FROM chat_messages WHERE chat_id = ?',
-                [chatId]
-            )
-            int seq = ((maxSeq?.max_seq ?: 0) as int) + 1
-            sql.executeInsert('''
-                INSERT INTO chat_messages (
-                    id, chat_id, seq, role, state, content, reasoning, connection_id,
-                    provider_name, model_id, usage_source, effective_prompt_digest, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)
-            ''', [
-                msgId, chatId, seq, role, state, content,
-                params.connectionId ?: null, params.providerName ?: null, params.modelId ?: null,
-                Provenance.UNAVAILABLE, params.effectivePromptDigest ?: null, now
-            ])
-            sql.executeUpdate('UPDATE chats SET updated_at = ? WHERE id = ?', [now, chatId])
-
-            if (!content.isEmpty()) {
-                sql.executeInsert(
-                    'INSERT INTO chat_search_fts (chat_id, message_id, profile_id, title, content) VALUES (?, ?, ?, ?, ?)',
-                    [chatId, msgId, chatRow.profile_id, chatRow.title, content]
-                )
-            }
+        GroovyRowResult chatRow = sql.firstRow('SELECT profile_id, title FROM chats WHERE id = ?', [chatId])
+        if (chatRow == null) {
+            throw new ValidationException('Chat does not exist.')
         }
-        return findMessageById(msgId)
+        GroovyRowResult maxSeq = sql.firstRow(
+            'SELECT COALESCE(MAX(seq), 0) AS max_seq FROM chat_messages WHERE chat_id = ?',
+            [chatId]
+        )
+        int seq = ((maxSeq?.max_seq ?: 0) as int) + 1
+        sql.executeInsert('''
+            INSERT INTO chat_messages (
+                id, chat_id, seq, role, state, content, reasoning, connection_id,
+                provider_name, model_id, usage_source, effective_prompt_digest, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)
+        ''', [
+            msgId, chatId, seq, role, state, content,
+            params.connectionId ?: null, params.providerName ?: null, params.modelId ?: null,
+            Provenance.UNAVAILABLE, params.effectivePromptDigest ?: null, now
+        ])
+        sql.executeUpdate('UPDATE chats SET updated_at = ? WHERE id = ?', [now, chatId])
+
+        if (!content.isEmpty()) {
+            sql.executeInsert(
+                'INSERT INTO chat_search_fts (chat_id, message_id, profile_id, title, content) VALUES (?, ?, ?, ?, ?)',
+                [chatId, msgId, chatRow.profile_id, chatRow.title, content]
+            )
+        }
+        return msgId
     }
 
     /**
@@ -321,6 +343,19 @@ class ChatRepository {
             sql.executeUpdate('UPDATE chat_search_fts SET title = ? WHERE chat_id = ?', [cleanTitle, chatId])
         }
         return findById(chatId)
+    }
+
+    // Minimal fallback when the full message and search-index transaction rolls back.
+    void markStorageError(String id, String message) {
+        db.withSql { Sql sql ->
+            sql.executeUpdate("UPDATE chat_messages SET state='error', finish_reason='error', error_code='storage_error', error_message=? WHERE id=? AND state='streaming'", [message, id])
+        }
+    }
+
+    void setArchived(String chatId, boolean archived) {
+        db.withSql { Sql sql ->
+            sql.executeUpdate('UPDATE chats SET archived = ? WHERE id = ?', [archived ? 1 : 0, chatId])
+        }
     }
 
     /**

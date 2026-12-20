@@ -14,7 +14,6 @@ import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.atomic.AtomicBoolean
 
 class AnthropicMessagesAdapter {
     static final String ANTHROPIC_VERSION = '2023-06-01'
@@ -82,14 +81,14 @@ class AnthropicMessagesAdapter {
 
     /**
      * Streams a Claude reply via POST {baseUrl}/messages and emits normalized LlmStreamFrame events.
-     * Inputs: conn (ProviderConnection), apiKey (String), request (Map), cancelled (AtomicBoolean), onFrame (Closure).
+     * Inputs: conn (ProviderConnection), apiKey (String), request (Map), cancelled (StreamControl), onFrame (Closure).
      * Output: void.
      */
     void streamChat(
         ProviderConnection conn,
         String apiKey,
         Map request,
-        AtomicBoolean cancelled,
+        StreamControl cancelled,
         Closure onFrame
     ) {
         List<Map<String, Object>> messages = []
@@ -129,7 +128,7 @@ class AnthropicMessagesAdapter {
 
         URI uri = URI.create("${conn.baseUrl}/messages")
         // JsonOutput.toJson serializes payload; LlmHttpClient.openSsePost opens streaming connection
-        HttpResponse<InputStream> response = httpClient.openSsePost(uri, buildHeaders(apiKey), JsonOutput.toJson(payload))
+        HttpResponse<InputStream> response = httpClient.openSsePost(uri, buildHeaders(apiKey), JsonOutput.toJson(payload), cancelled)
 
         onFrame.call(new LlmStreamFrame(kind: LlmStreamFrame.START))
         JsonSlurper slurper = new JsonSlurper()
@@ -138,7 +137,7 @@ class AnthropicMessagesAdapter {
         String finishReason = 'stop'
 
         // SseLineReader.readEvents reads SSE frames up to 4 MiB and closes on cancellation
-        SseLineReader.readEvents(response.body(), cancelled) { String eventType, String rawData ->
+        boolean terminal = SseLineReader.readEvents(response.body(), cancelled) { String eventType, String rawData ->
             String trimmed = (rawData ?: '').trim()
             if (!trimmed) {
                 return
@@ -147,11 +146,9 @@ class AnthropicMessagesAdapter {
             try {
                 parsedObj = slurper.parseText(trimmed)
             } catch (Exception ignored) {
-                return
+                throw SseLineReader.incomplete()
             }
-            if (!(parsedObj instanceof Map)) {
-                return
-            }
+            if (!(parsedObj instanceof Map)) throw SseLineReader.incomplete()
             Map data = (Map) parsedObj
             String type = (data.type ?: eventType ?: '').toString()
 
@@ -175,12 +172,16 @@ class AnthropicMessagesAdapter {
                 if (data.delta instanceof Map && ((Map) data.delta).stop_reason) {
                     finishReason = ((Map) data.delta).stop_reason.toString()
                 }
+            } else if (type == 'message_stop') {
+                return true
             } else if (type == 'error') {
                 throw new LlmHttpClient.ProviderHttpException(500, 'upstream_error', 'Anthropic stream returned an error event.')
             }
+            return false
         }
 
-        if (cancelled != null && cancelled.get()) {
+        if (!cancelled.get() && !terminal) throw SseLineReader.incomplete()
+        if (cancelled.get()) {
             finishReason = 'cancelled'
         }
         onFrame.call(new LlmStreamFrame(

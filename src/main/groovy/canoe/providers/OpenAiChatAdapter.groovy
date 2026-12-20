@@ -14,7 +14,6 @@ import groovy.json.JsonSlurper
 import java.io.InputStream
 import java.net.URI
 import java.net.http.HttpResponse
-import java.util.concurrent.atomic.AtomicBoolean
 
 class OpenAiChatAdapter {
     private static final Set<String> USAGE_OPTION_PROVIDERS = [
@@ -71,14 +70,14 @@ class OpenAiChatAdapter {
      * Streams a chat completion via POST {baseUrl}/chat/completions and emits LlmStreamFrame events.
      * Automatically retries without stream_options if a strict custom OpenAI-compatible server returns HTTP 400.
      * Inputs: conn (ProviderConnection), apiKey (String), request (Map with modelId, systemPrompt, history,
-     *         userMessage, temperature, topP, maxOutputTokens, thinkingEffort), cancelled (AtomicBoolean), onFrame (Closure).
+     *         userMessage, temperature, topP, maxOutputTokens, thinkingEffort), cancelled (StreamControl), onFrame (Closure).
      * Output: void.
      */
     void streamChat(
         ProviderConnection conn,
         String apiKey,
         Map request,
-        AtomicBoolean cancelled,
+        StreamControl cancelled,
         Closure onFrame
     ) {
         boolean includeUsage = (conn.providerKey != null && USAGE_OPTION_PROVIDERS.contains(conn.providerKey)) ||
@@ -90,12 +89,12 @@ class OpenAiChatAdapter {
         try {
             Map payload = buildPayload(conn, request, includeUsage)
             // JsonOutput.toJson serializes request Map into UTF-8 JSON
-            response = httpClient.openSsePost(uri, headers, JsonOutput.toJson(payload))
+            response = httpClient.openSsePost(uri, headers, JsonOutput.toJson(payload), cancelled)
         } catch (LlmHttpClient.ProviderHttpException err) {
             if (err.httpStatus == 400 && includeUsage) {
                 // Retry once without stream_options for older/strict custom OpenAI-compatible servers
                 Map retryPayload = buildPayload(conn, request, false)
-                response = httpClient.openSsePost(uri, headers, JsonOutput.toJson(retryPayload))
+                response = httpClient.openSsePost(uri, headers, JsonOutput.toJson(retryPayload), cancelled)
             } else {
                 throw err
             }
@@ -109,27 +108,23 @@ class OpenAiChatAdapter {
         Double prefillTps = null
         Double decodeTps = null
         String finishReason = null
-        boolean sawDone = false
 
         // SseLineReader.readEvents reads SSE data frames up to 4 MiB and closes stream when cancelled
-        SseLineReader.readEvents(response.body(), cancelled) { String eventType, String rawData ->
+        boolean terminal = SseLineReader.readEvents(response.body(), cancelled) { String eventType, String rawData ->
             String trimmed = (rawData ?: '').trim()
             if (!trimmed) {
                 return
             }
             if (trimmed == '[DONE]') {
-                sawDone = true
-                return
+                return true
             }
             Object parsedObj
             try {
                 parsedObj = slurper.parseText(trimmed)
             } catch (Exception ignored) {
-                return
+                throw SseLineReader.incomplete()
             }
-            if (!(parsedObj instanceof Map)) {
-                return
-            }
+            if (!(parsedObj instanceof Map)) throw SseLineReader.incomplete()
             Map data = (Map) parsedObj
             if (data.error) {
                 String msg = (data.error instanceof Map ? data.error.message : data.error)?.toString()
@@ -161,7 +156,6 @@ class OpenAiChatAdapter {
                     Map choice = (Map) c0
                     if (choice.finish_reason) {
                         finishReason = choice.finish_reason.toString()
-                        sawDone = true
                     }
                     if (choice.delta instanceof Map) {
                         Map delta = (Map) choice.delta
@@ -177,9 +171,12 @@ class OpenAiChatAdapter {
                     }
                 }
             }
+            return false
         }
 
-        if (cancelled != null && cancelled.get()) {
+        // Some compatible servers end after finish_reason without a separate sentinel.
+        if (!cancelled.get() && !terminal && !finishReason) throw SseLineReader.incomplete()
+        if (cancelled.get()) {
             onFrame.call(new LlmStreamFrame(
                 kind: LlmStreamFrame.DONE,
                 tokensIn: tokensIn,
@@ -199,7 +196,7 @@ class OpenAiChatAdapter {
             cachedTokens: cachedTokens,
             prefillTps: prefillTps,
             decodeTps: decodeTps,
-            finishReason: finishReason ?: (sawDone ? 'stop' : 'stop')
+            finishReason: finishReason ?: 'stop'
         ))
     }
 

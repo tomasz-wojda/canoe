@@ -32,6 +32,8 @@ During model discovery on OpenAI-compatible servers, model IDs matching `(?i)(em
 
 All outbound calls use `java.net.http.HttpClient` configured with `followRedirects(HttpClient.Redirect.NEVER)`, `connectTimeout(10 s)`, discovery read timeout `20 s`, and streaming turn deadline `10 minutes`. Inbound SSE line buffering caps single-event accumulation at `4 MiB`.
 
+Discovery accepts up to 8 MiB of JSON. A turn accepts up to 4,194,304 characters of combined answer and reasoning. Stop cancels a pending HTTP request or closes the live body. A user stop saves partial output as cancelled. A deadline or malformed stream records an error. OpenAI Chat requires a finish reason or `[DONE]`, Responses requires `response.completed`, and Anthropic requires `message_stop`. Responses marked incomplete retain partial text with an error. A terminal event ends reading even when the connection stays open.
+
 ### 2.1 Protocol 1: `openai-chat` (LM Studio, Google Gemini, Moonshot Kimi, DeepSeek, OpenRouter, Custom)
 - **Headers**: `Content-Type: application/json`, plus `Authorization: Bearer <apiKey>` when `apiKey` is non-empty.
 - **Discovery**: `GET {baseUrl}/models` -> expects JSON `{ data: [ { id, ... } ] }`.

@@ -1,21 +1,12 @@
-# Quickstart & Validation Matrix: Canoe
+# Canoe quickstart and validation
 
-**Status**: Approved (`MODE: PLAN`) | **Date**: 2026-12-14 | **Plan**: [plan.md](plan.md)
+## 1. Prerequisites
 
----
+Use JDK 21 or newer. The checkout uses Gradle 9.7.1 and Groovy 5.0.6. For an explicit local override only, set `CANOE_GROOVY_HOME` to a Groovy 5 or 6 installation. Leave it unset for release builds. The wrapper downloads dependencies on the first run.
 
-## 1. Host Prerequisites (Verified on Workstation)
+## 2. Build and launch
 
-1. **Java**: JDK 21 or newer (`java -version` verified on host: Oracle JDK `26.0.2.1` at `C:\software\java\bin\java.exe`).
-2. **Groovy**: Local Groovy 5/6 at `C:\software\opt\groovy\groovy-6.0.0-beta-2` (or `CANOE_GROOVY_HOME`), or automatic Maven Central fallback during Gradle build.
-3. **Gradle**: Wrapper `gradlew.bat` / `gradlew` using Gradle `9.2.0` (cached on host under `%USERPROFILE%\.gradle\wrapper\dists\gradle-9.2.0-bin`).
-4. **LM Studio (Optional for Cloud-Only Use, Default for Local Use)**: Installed at `C:\software\LM Studio` with CLI `%USERPROFILE%\.lmstudio\bin\lms.exe` and default HTTP API port `1234`.
-
----
-
-## 2. Build, Test & Run Lifecycle (Target Commands After `MODE: EXECUTE`)
-
-1. **Build and run all verification gates** (runs `checkVendor`, compiles Groovy, executes unit/protocol/accessibility/latency tests, and writes `build/canoe.jar` + `build/canoe.classpath`):
+1. **Build and run all verification gates** (runs `checkVendor`, compiles Groovy, executes unit/protocol/accessibility/latency tests, and writes `build/libs/canoe.jar` + `build/canoe.classpath`):
    - Windows PowerShell: `.\gradlew.bat check jar`
    - macOS / Linux: `./gradlew check jar`
 2. **Start Canoe local server** (binds `http://127.0.0.1:8787`, creates `.canoe/canoe.sqlite` and `.canoe/server.json`, and opens browser unless `--no-open` is passed):
@@ -39,9 +30,21 @@
 | `.canoe/secrets/providers.secrets.json` | Owner-only host file holding provider API keys (never stored in SQLite) |
 | `.canoe/server.json` | Running server `{pid, host, port, started_at}` record |
 | `.canoe/logs/canoe-actions.jsonl` | Redacted operational audit log |
-| `prompt.log` | Workspace-level log of development chat prompt inputs and outputs |
+| `.canoe/server.lock` | Exclusive process lock. The file may remain after shutdown. |
 
 ---
+
+### Packaged deployment
+
+Run `gradlew.bat check distZip` on Windows or `./gradlew check distZip` on POSIX. Extract `build/distributions/canoe.zip` and keep its `bin` and `lib` together. Use the packaged launcher with `start --no-open` from a private working directory. Keep the same data path for start, status and stop. Set `CANOE_DATA_DIR` to an absolute path for a stable location across upgrades. Set `CANOE_PORT` or pass `--port` to change the default 8787. Port 0 asks the OS for a free port.
+
+Before migration, stop the application and back up the **entire** data directory to a private location. Keep the database and vault from the same backup. For rollback, stop the new build and point the old build at a separate copy of the pre-upgrade backup. Keep the newer directory until restoration is verified. Chats created since the backup will remain in the newer directory.
+
+### Remote LM Studio
+
+The local preset uses `http://127.0.0.1:1234/v1`. The remote preset's private IP is an example. Replace it with the intended server's OpenAI-compatible base URL, check the connection, and choose a discovered or manual model. Use authenticated HTTPS when crossing a network. HTTP carries prompts and any supplied key in clear text. The local launcher controls the local host only. Changing a destination or protocol requires re-entering any needed key.
+
+Profiles share one local application. Keep it on loopback. Do not expose it through a public proxy. The workspace's tracked `prompt.log` is a development record. Do not put keys or private transcripts there.
 
 ## 4. End-to-End Validation Matrix (`V1`–`V15`)
 
@@ -65,7 +68,7 @@
 
 ## Summary (STE)
 
-This quickstart explains the prerequisites, build commands, start and stop commands, runtime files and fifteen validation checks for Canoe. One Gradle command verifies local vendor files, compiles the Groovy server and runs all tests. Fifteen scenarios map every user story, security rule, accessibility rule and speed target to an automated test.
+This quickstart explains the prerequisites, build commands, start and stop commands, runtime files and fifteen validation checks for Canoe. One Gradle command verifies local vendor files, compiles the Groovy server and runs all tests. See the verification report for measured results and checks that still need other hosts.
 
 **Remaining 20% (not STE100):** file, path, command, class and model names; the words "prerequisites", "telemetry", "provenance", "concurrency" and "luminance"; the tables.
 

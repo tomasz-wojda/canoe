@@ -43,6 +43,7 @@ class ChatViews {
         <input id="chat-search" class="input is-small" type="search" name="q" value="${HtmlEscaper.esc(searchQuery ?: '')}" placeholder="Search chats… ( / )" autocomplete="off" aria-label="Search chats" hx-get="/chats/search" hx-trigger="keyup changed delay:200ms, search" hx-target="#sidebar-chats" hx-swap="innerHTML">
       </div>
     </div>
+    <button class="button is-small is-light mb-2" type="button" hx-get="/chats/archived" hx-target="#chat-stage">Archived chats</button>
     <div id="sidebar-chats" sse-swap="sidebar-chats" hx-swap="innerHTML">
       ${sidebarLists(profile, projects, chats, activeChat?.id)}
     </div>
@@ -51,6 +52,17 @@ class ChatViews {
     ${stageHtml}
   </section>
 </div>"""
+    }
+
+    static String archivedList(List<Chat> chats) {
+        StringBuilder html = new StringBuilder('<section class="p-4"><h2 class="title is-5">Archived chats</h2>')
+        if (!chats) html << '<p>No archived chats.</p>'
+        for (Chat chat : chats) {
+            html << """<div class="mb-2"><button type="button" class="button is-small is-link is-light"
+              hx-post="/chats/${HtmlEscaper.esc(chat.id)}/archive" hx-vals='{"archived":"0"}'
+              hx-target="#main-view">Restore</button> ${HtmlEscaper.esc(chat.title)}</div>"""
+        }
+        return html.append('</section>').toString()
     }
 
     /**
@@ -167,9 +179,9 @@ class ChatViews {
         StringBuilder transcriptHtml = new StringBuilder()
         if (messages == null || messages.isEmpty()) {
             if (!resolvedTarget?.connection) {
-                transcriptHtml << '<p class="meta">Select an available model before sending.</p>'
+                transcriptHtml << '<p class="meta" data-empty-chat>Select an available model before sending.</p>'
             } else {
-                transcriptHtml << "<p class=\"meta\">Conversation is ready. Model target: <strong>${HtmlEscaper.esc(resolvedTarget?.connection?.name ?: 'LM Studio')} &middot; ${HtmlEscaper.esc(resolvedTarget?.modelId ?: 'local')}</strong>.</p>"
+                transcriptHtml << "<p class=\"meta\" data-empty-chat>Conversation is ready. Model target: <strong>${HtmlEscaper.esc(resolvedTarget?.connection?.name ?: 'LM Studio')} &middot; ${HtmlEscaper.esc(resolvedTarget?.modelId ?: 'local')}</strong>.</p>"
             }
         } else {
             for (ChatMessage msg : messages) {
@@ -219,6 +231,7 @@ class ChatViews {
           <a class="button is-small is-light" href="/chats/${cid}/export?format=json" title="Export JSON">.json</a>
         </div>
         <div class="control">
+          <button type="button" class="button is-small is-light" hx-post="/chats/${cid}/archive" hx-target="#main-view" hx-vals='{"archived":"${chat.archived ? '0' : '1'}"}'>${chat.archived ? 'Restore' : 'Archive'}</button>
           <button type="button" class="button is-small is-danger is-light" hx-post="/chats/${cid}/delete" hx-target="#main-view" hx-confirm="Delete conversation '${HtmlEscaper.esc(chat.title)}'?">${LayoutViews.icon('trash')}</button>
         </div>
       </div>
@@ -330,7 +343,7 @@ class ChatViews {
     static String assistantMetaHtml(ChatMessage msg, boolean streaming = false) {
         List<String> stats = []
         if (streaming || msg.state == 'streaming') {
-            stats << '<span class="prov-badge prov-badge--warn">Streaming</span>'
+            stats << """<span class="prov-badge prov-badge--warn" hx-get="/chats/${HtmlEscaper.esc(msg.chatId)}/messages/${HtmlEscaper.esc(msg.id)}" hx-trigger="every 2s" hx-target="closest article" hx-swap="outerHTML">Streaming</span>"""
         } else if (msg.state == 'cancelled') {
             stats << '<span class="prov-badge prov-badge--warn">Cancelled</span>'
         } else if (msg.state == 'error') {

@@ -33,9 +33,8 @@ import canoe.telemetry.SpeedMath
 import canoe.telemetry.TelemetryCollector
 import groovy.json.JsonOutput
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import canoe.providers.StreamControl
 
 class ChatService {
     private final ProfileRepository profileRepo
@@ -51,8 +50,30 @@ class ChatService {
     private final EventHub eventHub
     private final AuditRepository auditRepo
 
-    private final ConcurrentHashMap<String, AtomicBoolean> activeAborts = new ConcurrentHashMap<>()
-    private final ConcurrentHashMap<String, CountDownLatch> activeLatches = new ConcurrentHashMap<>()
+    private final ConcurrentHashMap<String, StreamControl> turns = new ConcurrentHashMap<>()
+    // A client may mount its SSE targets after the first token or reconnect mid-turn.
+    private final ConcurrentHashMap<String, Closure<ChatMessage>> liveMessages = new ConcurrentHashMap<>()
+    private final Set<String> deleting = ConcurrentHashMap.newKeySet()
+    private volatile boolean closing
+
+    private void release(String id, StreamControl turn) {
+        synchronized (turn) {
+            if (turn.finished.count == 0L) return
+            liveMessages.remove(id)
+            turns.remove(id, turn)
+            turn.finished.countDown()
+        }
+    }
+
+    void shutdown() {
+        closing = true
+        List<StreamControl> pending = new ArrayList<>(turns.values())
+        pending.each { it.cancel() }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        for (StreamControl turn : pending) {
+            turn.finished.await(Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
+        }
+    }
 
     /**
      * Constructs ChatService wiring repositories, gateway, telemetry, and SSE EventHub.
@@ -88,10 +109,49 @@ class ChatService {
     }
 
     /**
-     * Lists non-archived Chats for a Profile.
+     * Lists archived Chats for a Profile.
      * Inputs: profileId (String).
      * Output: List<Chat>.
      */
+    List<Chat> archivedChats(String profileId) {
+        return chatRepo.listArchived(profileId)
+    }
+
+    void setArchived(String chatId, boolean archived) {
+        StreamControl reservation = new StreamControl()
+        if (turns.putIfAbsent(chatId, reservation) != null) {
+            throw new ConflictException('Stop generation before archiving.')
+        }
+        try {
+            if (deleting.contains(chatId)) throw new ConflictException('Conversation is closing.')
+            chatRepo.setArchived(chatId, archived)
+        } finally {
+            release(chatId, reservation)
+        }
+        auditRepo?.append('chat.archive', chatId, true, archived ? 'Archived chat' : 'Restored chat')
+    }
+
+    ChatMessage findMessage(String chatId, String messageId) {
+        ChatMessage message = chatRepo.findMessageById(messageId)
+        if (!message || message.chatId != chatId) throw new ValidationException('Message not found.')
+        if (message.state == 'streaming' && !isStreaming(chatId)) {
+            ChatMessage latest = chatRepo.findMessageById(messageId)
+            if (!latest) throw new ValidationException('Message no longer exists.')
+            if (latest.state == 'streaming') {
+                latest.state = 'error'
+                latest.errorMessage = 'Generation ended without a saved result.'
+            }
+            return latest
+        }
+        return withLatestContent(message)
+    }
+
+    private ChatMessage withLatestContent(ChatMessage message) {
+        if (message.state != 'streaming') return message
+        ChatMessage live = liveMessages.get(message.chatId)?.call()
+        return live?.id == message.id ? live : message
+    }
+
     List<Chat> listChats(String profileId) {
         return chatRepo.listByProfile(profileId, false)
     }
@@ -120,7 +180,7 @@ class ChatService {
      * Output: List<ChatMessage>.
      */
     List<ChatMessage> listMessages(String chatId) {
-        return chatRepo.listMessages(chatId)
+        return chatRepo.listMessages(chatId).collect { withLatestContent(it) }
     }
 
     /**
@@ -129,7 +189,7 @@ class ChatService {
      * Output: boolean.
      */
     boolean isStreaming(String chatId) {
-        return chatId != null && activeAborts.containsKey(chatId)
+        return chatId != null && turns.containsKey(chatId)
     }
 
     /**
@@ -209,9 +269,14 @@ class ChatService {
      * Output: void.
      */
     void deleteChat(String chatId) {
-        stopTurn(chatId)
-        // ChatRepository.deleteChat removes FTS5 rows and cascades chat_messages deletion
-        chatRepo.deleteChat(chatId)
+        if (!deleting.add(chatId)) throw new ConflictException('Deletion already in progress.')
+        try {
+            stopTurn(chatId)
+            if (!awaitTurnCompletion(chatId)) throw new ConflictException('Wait for cancellation before deleting.')
+            chatRepo.deleteChat(chatId)
+        } finally {
+            deleting.remove(chatId)
+        }
         auditRepo?.append('chat.delete', chatId, true, 'Deleted chat')
     }
 
@@ -274,23 +339,20 @@ class ChatService {
         Closure<String> renderMetaHtml,
         Closure<Void> onChromeRefresh
     ) {
-        Chat chat = chatRepo.findById(chatId)
-        if (chat == null) {
-            throw new ValidationException('Conversation not found.')
-        }
         String userText = (rawUserContent ?: '').replace('\r\n', '\n').trim()
         if (userText.isEmpty()) {
             throw new ValidationException('Enter a message to send.')
         }
 
-        AtomicBoolean abortFlag = new AtomicBoolean(false)
-        if (activeAborts.putIfAbsent(chatId, abortFlag) != null) {
+        StreamControl abortFlag = new StreamControl()
+        if (turns.putIfAbsent(chatId, abortFlag) != null) {
             throw new ConflictException('This conversation is already streaming a response. Wait or click Stop first.')
         }
-        CountDownLatch doneLatch = new CountDownLatch(1)
-        activeLatches.put(chatId, doneLatch)
-
         try {
+            if (closing || deleting.contains(chatId)) throw new ConflictException('Conversation is closing.')
+            Chat chat = chatRepo.findById(chatId)
+            if (!chat) throw new ValidationException('Conversation not found.')
+            if (chat.archived) throw new ConflictException('Restore this conversation before sending.')
             Profile profile = profileRepo.findById(chat.profileId)
             Project project = (!chat.isQuickChat() && chat.projectId) ? projectRepo.findById(chat.projectId) : null
             List<MetaPrompt> metaPrompts = project != null ? metaPromptRepo.listByProject(project.id) : []
@@ -322,20 +384,16 @@ class ChatService {
 
             // Auto-derive concise chat title on first user prompt when chat still carries default title
             List<ChatMessage> priorMessages = chatRepo.listMessages(chatId)
-            if (!chat.titleCustom && priorMessages.isEmpty()) {
-                String derivedTitle = deriveTitleFromPrompt(userText)
-                chat = chatRepo.renameChat(chatId, derivedTitle, false)
-            }
+            String openingTitle = !chat.titleCustom && priorMessages.isEmpty() ? deriveTitleFromPrompt(userText) : null
 
             Map promptPack = PromptAssembler.assemble(profile, project, metaPrompts, chat)
-            ChatMessage userMsg = chatRepo.appendMessage([
+            List<ChatMessage> pair = chatRepo.appendTurn([
                 chatId: chatId,
                 role: 'user',
                 state: 'done',
                 content: userText,
                 effectivePromptDigest: promptPack.digest
-            ])
-            ChatMessage assistantMsg = chatRepo.appendMessage([
+            ], [
                 chatId: chatId,
                 role: 'assistant',
                 state: 'streaming',
@@ -344,32 +402,38 @@ class ChatService {
                 providerName: conn.name,
                 modelId: modelId,
                 effectivePromptDigest: promptPack.digest
-            ])
+            ], openingTitle)
+            if (openingTitle) chat.title = openingTitle
 
+            ChatMessage userMsg = pair[0]
+            ChatMessage assistantMsg = pair[1]
             List<Map<String, String>> wireHistory = priorMessages
                 .findAll { ChatMessage m -> m.state in ['done', 'cancelled'] && m.content }
                 .collect { ChatMessage m -> [role: m.role, content: m.content] }
 
-            String reqTelemetryId = telemetryRepo.recordStart([
-                profileId: chat.profileId,
-                projectId: chat.projectId,
-                chatId: chatId,
-                connectionId: conn.id,
-                providerName: conn.name,
-                protocol: conn.protocol,
-                modelId: modelId
-            ])
+            String reqTelemetryId
+            try {
+                reqTelemetryId = telemetryRepo.recordStart([
+                    profileId: chat.profileId, projectId: chat.projectId, chatId: chatId,
+                    connectionId: conn.id, providerName: conn.name, protocol: conn.protocol, modelId: modelId
+                ])
+            } catch (Exception ignored) {
+                System.err.println('Canoe could not start request telemetry.')
+            }
             telemetryCollector?.forProfile(chat.profileId)?.onTurnStarted(conn.name, modelId, contextMax)
-            onChromeRefresh?.call()
+            refreshSafely(onChromeRefresh)
 
-            // Launch non-blocking JDK virtual thread for upstream SSE consumption
             Thread.startVirtualThread {
-                runStreamingWorker(
-                    chat, project, conn, apiKey, modelId, contextMax, thinking,
-                    promptPack.systemPrompt.toString(), wireHistory, userText,
-                    assistantMsg, reqTelemetryId, abortFlag, doneLatch,
-                    renderBodyHtml, renderMetaHtml, onChromeRefresh
-                )
+                try {
+                    runStreamingWorker(
+                        chat, project, conn, apiKey, modelId, contextMax, thinking,
+                        promptPack.systemPrompt.toString(), wireHistory, userText,
+                        assistantMsg, reqTelemetryId, abortFlag,
+                        renderBodyHtml, renderMetaHtml, onChromeRefresh
+                    )
+                } finally {
+                    release(chatId, abortFlag)
+                }
             }
 
             return [
@@ -378,9 +442,7 @@ class ChatService {
                 assistantMessage: assistantMsg
             ]
         } catch (Throwable setupError) {
-            activeAborts.remove(chatId, abortFlag)
-            doneLatch.countDown()
-            activeLatches.remove(chatId, doneLatch)
+            release(chatId, abortFlag)
             throw setupError
         }
     }
@@ -391,9 +453,7 @@ class ChatService {
      * Output: boolean true if an active stream was signalled; false if idle.
      */
     boolean stopTurn(String chatId) {
-        AtomicBoolean flag = chatId ? activeAborts.get(chatId) : null
-        if (flag != null) {
-            flag.set(true)
+        if (chatId && turns.get(chatId)?.cancel()) {
             auditRepo?.append('chat.stop', chatId, true, 'User requested stream cancellation')
             return true
         }
@@ -406,11 +466,16 @@ class ChatService {
      * Output: boolean true if finished within timeoutMs.
      */
     boolean awaitTurnCompletion(String chatId, long timeoutMs = 5000L) {
-        CountDownLatch latch = chatId ? activeLatches.get(chatId) : null
-        if (latch == null) {
-            return true
+        StreamControl turn = chatId ? turns.get(chatId) : null
+        return turn == null || turn.finished.await(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
+    private static void refreshSafely(Closure refresh) {
+        try {
+            refresh?.call()
+        } catch (Exception ignored) {
+            System.err.println('Canoe could not refresh the workspace.')
         }
-        return latch.await(timeoutMs, TimeUnit.MILLISECONDS)
     }
 
     /**
@@ -513,8 +578,7 @@ class ChatService {
         String userText,
         ChatMessage assistantPlaceholder,
         String reqTelemetryId,
-        AtomicBoolean abortFlag,
-        CountDownLatch doneLatch,
+        StreamControl abortFlag,
         Closure<String> renderBodyHtml,
         Closure<String> renderMetaHtml,
         Closure<Void> onChromeRefresh
@@ -536,6 +600,16 @@ class ChatService {
         String errorCode = null
         String errorMessage = null
 
+        liveMessages.put(chat.id, { ->
+            synchronized (assistantPlaceholder) {
+                ChatMessage copy = new ChatMessage(id: assistantPlaceholder.id, chatId: chat.id,
+                    role: 'assistant', state: 'streaming', providerName: conn.name, modelId: modelId,
+                    createdAt: assistantPlaceholder.createdAt, ttftMs: assistantPlaceholder.ttftMs,
+                    reasoningMs: assistantPlaceholder.reasoningMs,
+                    content: contentBuf.toString(), reasoning: reasoningBuf.toString())
+                return copy
+            }
+        })
         StreamCoalescer coalescer = new StreamCoalescer(eventHub, chat.profileId, assistantPlaceholder.id)
 
         try {
@@ -553,19 +627,23 @@ class ChatService {
             // ProviderGateway.streamChat streams LlmStreamFrame deltas over JDK HttpClient
             gateway.streamChat(conn, apiKey, reqPayload, abortFlag) { LlmStreamFrame frame ->
                 long now = System.currentTimeMillis()
+                if (frame.kind in [LlmStreamFrame.REASONING, LlmStreamFrame.DELTA] &&
+                        contentBuf.length() + reasoningBuf.length() + frame.text.length() > 4 * 1024 * 1024) {
+                    throw new IOException('The model response exceeded the 4 million character limit.')
+                }
                 if (frame.kind == LlmStreamFrame.REASONING) {
                     if (firstTokenAt == null) firstTokenAt = now
                     if (reasoningStartedAt == null) reasoningStartedAt = now
-                    reasoningBuf << frame.text
+                    synchronized (assistantPlaceholder) { reasoningBuf << frame.text }
                     telemetryCollector?.forProfile(chat.profileId)?.onTurnProgress('thinking', null, Provenance.ESTIMATED)
                 } else if (frame.kind == LlmStreamFrame.DELTA) {
                     if (firstTokenAt == null) firstTokenAt = now
                     if (reasoningStartedAt != null && reasoningDurationMs == null) {
                         reasoningDurationMs = (int) (now - reasoningStartedAt)
                     }
-                    contentBuf << frame.text
+                    synchronized (assistantPlaceholder) { contentBuf << frame.text }
 
-                    int estOut = SpeedMath.estimateTokens(reasoningBuf.toString() + contentBuf.toString())
+                    int estOut = SpeedMath.estimateLength(reasoningBuf.length() + contentBuf.length())
                     Double liveTps = SpeedMath.computeDecodeTps(estOut, now - startedAt, firstTokenAt - startedAt)
                     telemetryCollector?.forProfile(chat.profileId)?.onTurnProgress('generating', liveTps, Provenance.ESTIMATED)
                 } else if (frame.kind == LlmStreamFrame.DONE) {
@@ -578,13 +656,15 @@ class ChatService {
                 }
 
                 if (frame.kind in [LlmStreamFrame.REASONING, LlmStreamFrame.DELTA]) {
-                    assistantPlaceholder.content = contentBuf.toString()
-                    assistantPlaceholder.reasoning = reasoningBuf.toString()
                     assistantPlaceholder.reasoningMs = reasoningDurationMs
                     if (firstTokenAt != null) {
                         assistantPlaceholder.ttftMs = (int) (firstTokenAt - startedAt)
                     }
-                    coalescer.offerBody { renderBodyHtml.call(assistantPlaceholder) }
+                    coalescer.offerBody {
+                        assistantPlaceholder.content = contentBuf.toString()
+                        assistantPlaceholder.reasoning = reasoningBuf.toString()
+                        renderBodyHtml.call(assistantPlaceholder)
+                    }
                     coalescer.offerMeta { renderMetaHtml.call(assistantPlaceholder, true) }
                 }
             }
@@ -606,6 +686,10 @@ class ChatService {
                 errorMessage = Redactor.redact(err.message ?: 'Stream interrupted.', secretVault.allSecretsForRedaction())
             }
         } finally {
+            if (abortFlag.seal()) {
+                finalState = finishReason = 'cancelled'
+                errorCode = errorMessage = null
+            }
             long finishedAt = System.currentTimeMillis()
             long durationMs = Math.max(1L, finishedAt - startedAt)
             Integer ttftMs = firstTokenAt != null ? (int) (firstTokenAt - startedAt) : null
@@ -647,18 +731,39 @@ class ChatService {
                 contextMax: contextMax
             ]
 
-            ChatMessage savedMsg = chatRepo.finalizeAssistantMessage(assistantPlaceholder.id, outcome)
-            telemetryRepo.recordFinish(reqTelemetryId, outcome)
-            telemetryCollector?.forProfile(chat.profileId)?.onTurnFinished(outcome)
-
-            activeAborts.remove(chat.id, abortFlag)
-            doneLatch.countDown()
-            activeLatches.remove(chat.id, doneLatch)
-
+            ChatMessage savedMsg
+            try {
+                savedMsg = chatRepo.finalizeAssistantMessage(assistantPlaceholder.id, outcome)
+            } catch (Exception ignored) {
+                outcome.state = outcome.finishReason = 'error'
+                outcome.errorCode = 'storage_error'
+                outcome.errorMessage = 'Could not save this response. Copy any text you need before reloading.'
+                assistantPlaceholder.content = outcome.content
+                assistantPlaceholder.reasoning = outcome.reasoning
+                assistantPlaceholder.state = 'error'
+                assistantPlaceholder.errorMessage = outcome.errorMessage
+                savedMsg = assistantPlaceholder
+                try {
+                    chatRepo.markStorageError(assistantPlaceholder.id, outcome.errorMessage)
+                } catch (Exception unavailable) {
+                    System.err.println('Canoe could not persist the failed response status.')
+                }
+            } finally {
+                try {
+                    if (reqTelemetryId) telemetryRepo.recordFinish(reqTelemetryId, outcome)
+                } catch (Exception ignored) {
+                    System.err.println('Canoe could not finalize request telemetry.')
+                } finally {
+                    telemetryCollector?.forProfile(chat.profileId)?.onTurnFinished(outcome)
+                }
+            }
+            // The browser can submit again as soon as it sees the final frame.
+            // Retire this turn first. The worker's outer finally is the failure fallback.
+            release(chat.id, abortFlag)
             if (savedMsg != null) {
                 coalescer.flushFinal(renderBodyHtml.call(savedMsg), renderMetaHtml.call(savedMsg, false))
             }
-            onChromeRefresh?.call()
+            refreshSafely(onChromeRefresh)
         }
     }
 

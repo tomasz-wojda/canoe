@@ -199,6 +199,7 @@ class CanoeServer {
      * Output: void.
      */
     void stop() {
+        chatService?.shutdown()
         telemetryCollector?.stop()
         eventHub?.shutdown()
         app?.stop()

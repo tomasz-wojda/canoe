@@ -80,15 +80,20 @@ class LlmHttpClient {
             throw new ProviderHttpException(status, classified.code.toString(), classified.message.toString())
         }
 
+        StreamControl guard = new StreamControl()
+        guard.attach(response.body())
+        guard.deadline(timeout.toMillis())
         try {
-            byte[] bytes = response.body().readAllBytes()
+            int limit = 8 * 1024 * 1024
+            byte[] bytes = response.body().readNBytes(limit + 1)
+            if (bytes.length > limit) throw new IOException('Discovery response too large.')
             String text = new String(bytes, StandardCharsets.UTF_8)
             // JsonSlurper.parseText parses UTF-8 JSON into Groovy Maps/Lists
             return new JsonSlurper().parseText(text)
         } catch (Exception parseErr) {
-            throw new ProviderHttpException(status, 'protocol_error', 'The model API returned malformed JSON.')
+            throw new ProviderHttpException(status, 'protocol_error', 'Model discovery failed. Expected valid JSON up to 8 MiB.')
         } finally {
-            closeQuietly(response.body())
+            guard.seal()
         }
     }
 
@@ -101,6 +106,7 @@ class LlmHttpClient {
         URI uri,
         Map<String, String> headers,
         String jsonBody,
+        StreamControl control,
         Duration timeout = Duration.ofMinutes(10)
     ) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
@@ -111,7 +117,12 @@ class LlmHttpClient {
 
         HttpResponse<InputStream> response
         try {
-            response = client.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream())
+            control.deadline(timeout.toMillis())
+            if (control.get() || control.timedOut()) throw new java.util.concurrent.CancellationException()
+            def pending = client.sendAsync(builder.build(), HttpResponse.BodyHandlers.ofInputStream())
+            control.watch(pending)
+            response = pending.get()
+            control.attach(response.body())
         } catch (Exception transportErr) {
             throw new ProviderHttpException(0, 'unreachable', 'Could not reach the model endpoint. Verify the base URL and whether the server is running.')
         }

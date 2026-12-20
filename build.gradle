@@ -13,40 +13,22 @@ plugins {
     id 'application'
 }
 
+// Keep packaged bytecode runnable on the minimum supported JVM even on newer build hosts.
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
 repositories {
     mavenCentral()
 }
 
-/**
- * Resolves a local Groovy 5+ installation directory across Windows and POSIX hosts.
- * Inputs: environment variables CANOE_GROOVY_HOME and GROOVY_HOME plus standard paths.
- * Output: File pointing to a valid Groovy 5/6 lib directory, or null when Maven Central fallback is required.
- */
-def resolveLocalGroovyLib = {
-    List<String> candidates = [
-        System.getenv('CANOE_GROOVY_HOME'),
-        'C:/software/opt/groovy/groovy-6.0.0-beta-2',
-        '/opt/groovy/current',
-        System.getenv('GROOVY_HOME')
-    ].findAll { it != null && !it.trim().isEmpty() }
-
-    for (String candidate : candidates) {
-        // file(...) resolves a path relative to project root or absolute path into a java.io.File
-        File libDir = file("${candidate}/lib")
-        if (libDir.isDirectory()) {
-            // Only accept Groovy 5+ local distributions so JDK 26+ classfile bytecode is supported
-            boolean hasModernGroovy = libDir.listFiles()?.any { File f ->
-                f.name ==~ /groovy-[56]\..*\.jar/
-            }
-            if (hasModernGroovy) {
-                return libDir
-            }
-        }
-    }
-    return null
+// The same pinned runtime is used on every host unless explicitly overridden.
+String localHome = System.getenv('CANOE_GROOVY_HOME')?.trim()
+File groovyLib = localHome ? file(localHome + '/lib') : null
+if (groovyLib && !groovyLib.listFiles()?.any { it.name ==~ /groovy-[56]\..*\.jar/ }) {
+    throw new GradleException('CANOE_GROOVY_HOME must point to a Groovy 5 or 6 distribution.')
 }
-
-File groovyLib = resolveLocalGroovyLib()
 
 dependencies {
     if (groovyLib != null) {
@@ -58,7 +40,7 @@ dependencies {
         testImplementation fileTree(dir: groovyLib, include: ['groovy-test-*.jar', 'junit-4*.jar', 'hamcrest-core-*.jar'])
     } else {
         // Portable Maven Central fallback when no local Groovy 5/6 installation exists
-        String groovyVer = '5.0.0'
+        String groovyVer = '5.0.6'
         implementation "org.apache.groovy:groovy:${groovyVer}"
         implementation "org.apache.groovy:groovy-json:${groovyVer}"
         implementation "org.apache.groovy:groovy-sql:${groovyVer}"
@@ -86,6 +68,7 @@ application {
 
 tasks.withType(Test).configureEach {
     useJUnit()
+    timeout = Duration.ofMinutes(5)
     jvmArgs '--enable-native-access=ALL-UNNAMED'
 }
 
@@ -126,10 +109,12 @@ tasks.register('checkVendor') {
             throw new GradleException('Missing SHA256SUMS in src/main/resources/public/vendor')
         }
         List<String> problems = []
+        Set<String> listed = [] as Set
         sumsFile.readLines().findAll { it.trim() }.each { String line ->
             String[] parts = line.trim().split(/\s+/, 2)
             String expectedHash = parts[0]
             String relPath = parts[1].replaceFirst(/^\.\//, '')
+            if (!listed.add(relPath)) problems << "Duplicate asset: $relPath"
             File assetFile = new File(vendorDir, relPath)
             if (!assetFile.isFile()) {
                 problems << "Missing vendored file: ${relPath}"
@@ -142,7 +127,15 @@ tasks.register('checkVendor') {
             }
         }
 
-        def remoteCssPattern = ~/(?i)(url\(\s*["']?https?:|@import\s+(url\()?\s*["']?https?:)/
+        vendorDir.eachFileRecurse { File asset ->
+            if (asset.isFile() && asset != sumsFile && !listed.contains(vendorDir.relativePath(asset))) {
+                problems << "Unlisted vendor asset: $asset"
+            }
+        }
+        def remoteCssPattern = ~/(?i)(?:url\s*\(\s*|@import\s+(?:url\s*\(\s*)?)["']?\s*(?:https?:)?\/\//
+        if (!['url(//example.invalid/a)', '@import "//example.invalid/a";', 'url(https://example.invalid)'].every {
+            remoteCssPattern.matcher(it).find()
+        }) throw new GradleException('Remote CSS detection regression')
         def remoteHtmlPattern = ~/(?i)(src|href|action)\s*=\s*["']?(https?:)?\/\//
         if (publicDir.isDirectory()) {
             publicDir.eachFileRecurse { File f ->
@@ -166,4 +159,15 @@ tasks.named('processResources') {
 
 tasks.named('jar') {
     finalizedBy 'runtimeClasspathFile'
+}
+
+// Stress a stream much larger than the reader's heap without retaining a full input fixture.
+tasks.register('streamSoak', JavaExec) {
+    group = 'verification'
+    description = 'Read five million SSE events in a 64 MiB JVM.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'canoe.StreamSoak'
+    maxHeapSize = '64m'
+    timeout = Duration.ofMinutes(3)
 }
