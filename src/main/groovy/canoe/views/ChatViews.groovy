@@ -166,18 +166,23 @@ class ChatViews {
 
         StringBuilder transcriptHtml = new StringBuilder()
         if (messages == null || messages.isEmpty()) {
-            transcriptHtml << "<p class=\"meta\">Conversation is ready. Model target: <strong>${HtmlEscaper.esc(resolvedTarget?.connection?.name ?: 'LM Studio')} &middot; ${HtmlEscaper.esc(resolvedTarget?.modelId ?: 'local')}</strong>.</p>"
+            if (!resolvedTarget?.connection) {
+                transcriptHtml << '<p class="meta">Select an available model before sending.</p>'
+            } else {
+                transcriptHtml << "<p class=\"meta\">Conversation is ready. Model target: <strong>${HtmlEscaper.esc(resolvedTarget?.connection?.name ?: 'LM Studio')} &middot; ${HtmlEscaper.esc(resolvedTarget?.modelId ?: 'local')}</strong>.</p>"
+            }
         } else {
             for (ChatMessage msg : messages) {
                 transcriptHtml << messageArticle(msg, streaming && msg.state == 'streaming')
             }
         }
 
-        String selectedModelRef = (resolvedTarget?.modelRef ?: chat.modelRef() ?: '').toString()
+        String selectedModelRef = resolvedTarget?.modelRef ?: ''
         StringBuilder modelSelectOpts = new StringBuilder()
-        if (modelOptions == null || modelOptions.isEmpty()) {
-            modelSelectOpts << '<option value="conn_lmstudio::local">LM Studio (Local) · default</option>'
-        } else {
+        if (!modelOptions?.any { it.ref == selectedModelRef }) {
+            modelSelectOpts << '<option value="" selected disabled>Select an available model</option>'
+        }
+        if (modelOptions) {
             for (Map opt : modelOptions) {
                 String ref = opt.ref?.toString() ?: ''
                 String sel = (ref == selectedModelRef) ? ' selected' : ''
@@ -241,7 +246,7 @@ class ChatViews {
   <form id="chat-composer-form" hx-post="/chats/${cid}/messages" hx-target="#chat-transcript" hx-swap="beforeend">
     <div class="composer-controls">
       <div class="select is-small">
-        <select name="modelRef" aria-label="Chat model">${modelSelectOpts}</select>
+        <select required name="modelRef" aria-label="Chat model">${modelSelectOpts}</select>
       </div>
       <div class="select is-small">
         <select name="thinkingEffort" aria-label="Reasoning effort">${thinkingOpts}</select>

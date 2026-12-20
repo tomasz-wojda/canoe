@@ -10,28 +10,24 @@ import canoe.domain.MetaPrompt
 import canoe.domain.Profile
 import canoe.domain.Project
 import canoe.domain.ValidationException
-import canoe.service.ProfileService
 import canoe.service.ProjectService
 import canoe.views.ProjectSettingsViews
 import io.javalin.Javalin
 import io.javalin.http.Context
 
 class ProjectController {
-    private final ProfileService profileService
     private final ProjectService projectService
     private final PageController pageController
 
     /**
-     * Constructs ProjectController over ProfileService, ProjectService, and PageController.
-     * Inputs: profileService (ProfileService), projectService (ProjectService), pageController (PageController).
+     * Constructs ProjectController over ProjectService, and PageController.
+     * Inputs: projectService (ProjectService), pageController (PageController).
      * Output: ProjectController instance.
      */
     ProjectController(
-        ProfileService profileService,
         ProjectService projectService,
         PageController pageController
     ) {
-        this.profileService = profileService
         this.projectService = projectService
         this.pageController = pageController
     }
@@ -65,16 +61,15 @@ class ProjectController {
      * Output: void.
      */
     void handleCreateProject(Context ctx) {
-        // ProfileService.activeProfile resolves the active Profile
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         // ProjectService.createProject inserts a new project scoped to active.id
         Project created = projectService.createProject(
             active.id,
             ctx.formParam('name'),
             ctx.formParam('description') ?: ''
         )
-        pageController.broadcastSidebar(null)
-        pageController.broadcastNotice(true, "Created project '${created.name}'. Configure its Meta-Prompts below.")
+        pageController.broadcastSidebar(active, null)
+        pageController.broadcastNotice(ctx, true, "Created project '${created.name}'. Configure its Meta-Prompts below.")
         SecurityGuards.sendHtml(ctx, renderSettingsHtml(active, created))
     }
 
@@ -84,7 +79,7 @@ class ProjectController {
      * Output: void.
      */
     void handleGetProjectSettings(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Project project = requireOwnedProject(active, ctx.pathParam('projectId'))
         SecurityGuards.sendHtml(ctx, renderSettingsHtml(active, project))
     }
@@ -95,7 +90,7 @@ class ProjectController {
      * Output: void.
      */
     void handleUpdateProject(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Project existing = requireOwnedProject(active, ctx.pathParam('projectId'))
         // SecurityGuards.parseRevision parses numeric ifRevision token
         int expectedRev = SecurityGuards.parseRevision(ctx.formParam('ifRevision'))
@@ -110,8 +105,8 @@ class ProjectController {
             ctx.formParam('maxOutputTokens'),
             expectedRev
         )
-        pageController.broadcastSidebar(null)
-        pageController.broadcastNotice(true, "Saved settings for project '${updated.name}' (revision ${updated.revision}).")
+        pageController.broadcastSidebar(active, null)
+        pageController.broadcastNotice(ctx, true, "Saved settings for project '${updated.name}' (revision ${updated.revision}).")
         SecurityGuards.sendHtml(ctx, renderSettingsHtml(active, updated))
     }
 
@@ -121,14 +116,14 @@ class ProjectController {
      * Output: void.
      */
     void handleArchiveProject(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Project project = requireOwnedProject(active, ctx.pathParam('projectId'))
         boolean archived = (ctx.formParam('archived') == '1' || ctx.formParam('archived') == 'true')
         // ProjectService.setArchived toggles archived status
         projectService.setArchived(project.id, archived)
-        String sidebarHtml = pageController.renderSidebarForActiveProfile(null)
-        pageController.broadcastSidebar(null)
-        pageController.broadcastNotice(true, archived ? "Archived project '${project.name}'." : "Restored project '${project.name}'.")
+        String sidebarHtml = pageController.renderSidebarForActiveProfile(active, null)
+        pageController.broadcastSidebar(active, null)
+        pageController.broadcastNotice(ctx, true, archived ? "Archived project '${project.name}'." : "Restored project '${project.name}'.")
         SecurityGuards.sendHtml(ctx, sidebarHtml)
     }
 
@@ -138,19 +133,19 @@ class ProjectController {
      * Output: void.
      */
     void handleDeleteProject(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Project project = requireOwnedProject(active, ctx.pathParam('projectId'))
         boolean deleteChats = (ctx.formParam('chatAction') == 'delete')
         // ProjectService.deleteProject removes the project and detaches or deletes member chats
         projectService.deleteProject(project.id, deleteChats)
-        pageController.broadcastSidebar(null)
-        pageController.broadcastNotice(
+        pageController.broadcastSidebar(active, null)
+        pageController.broadcastNotice(ctx,
             true,
             deleteChats
                 ? "Deleted project '${project.name}' and its chats."
                 : "Deleted project '${project.name}'. Member chats were preserved in Quick Chats."
         )
-        SecurityGuards.sendHtml(ctx, pageController.renderChatTabFragment(null))
+        SecurityGuards.sendHtml(ctx, pageController.renderChatTabFragment(active, null))
     }
 
     /**
@@ -159,7 +154,7 @@ class ProjectController {
      * Output: void.
      */
     void handleAddMetaPrompt(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Project project = requireOwnedProject(active, ctx.pathParam('projectId'))
         // ProjectService.addMetaPrompt assigns next sequential 1-based position
         MetaPrompt created = projectService.addMetaPrompt(
@@ -168,7 +163,7 @@ class ProjectController {
             ctx.formParam('category'),
             ctx.formParam('content')
         )
-        pageController.broadcastNotice(true, "Added meta-prompt '#${created.position} ${created.title}'.")
+        pageController.broadcastNotice(ctx, true, "Added meta-prompt '#${created.position} ${created.title}'.")
         SecurityGuards.sendHtml(ctx, renderMetaPromptsZoneHtml(active, project))
     }
 
@@ -178,7 +173,7 @@ class ProjectController {
      * Output: void.
      */
     void handleUpdateMetaPrompt(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Project project = requireOwnedProject(active, ctx.pathParam('projectId'))
         String mpId = requireOwnedMetaPromptId(project.id, ctx.pathParam('mpId'))
         int expectedRev = SecurityGuards.parseRevision(ctx.formParam('ifRevision'))
@@ -190,7 +185,7 @@ class ProjectController {
             ctx.formParam('content'),
             expectedRev
         )
-        pageController.broadcastNotice(true, "Updated meta-prompt '${updated.title}' (revision ${updated.revision}).")
+        pageController.broadcastNotice(ctx, true, "Updated meta-prompt '${updated.title}' (revision ${updated.revision}).")
         SecurityGuards.sendHtml(ctx, renderMetaPromptsZoneHtml(active, project))
     }
 
@@ -200,7 +195,7 @@ class ProjectController {
      * Output: void.
      */
     void handleToggleMetaPrompt(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Project project = requireOwnedProject(active, ctx.pathParam('projectId'))
         String mpId = requireOwnedMetaPromptId(project.id, ctx.pathParam('mpId'))
         boolean enabled = (ctx.formParam('enabled') == '1' || ctx.formParam('enabled') == 'true')
@@ -215,7 +210,7 @@ class ProjectController {
      * Output: void.
      */
     void handleMoveMetaPrompt(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Project project = requireOwnedProject(active, ctx.pathParam('projectId'))
         String mpId = requireOwnedMetaPromptId(project.id, ctx.pathParam('mpId'))
         String direction = (ctx.formParam('direction') ?: '').trim().toLowerCase(Locale.ROOT)
@@ -230,12 +225,12 @@ class ProjectController {
      * Output: void.
      */
     void handleDeleteMetaPrompt(Context ctx) {
-        Profile active = profileService.activeProfile()
+        Profile active = ProfileSession.active(ctx)
         Project project = requireOwnedProject(active, ctx.pathParam('projectId'))
         String mpId = requireOwnedMetaPromptId(project.id, ctx.pathParam('mpId'))
         // ProjectService.deleteMetaPrompt deletes the block and renumbers remaining positions 1..N
         projectService.deleteMetaPrompt(mpId)
-        pageController.broadcastNotice(true, 'Removed meta-prompt block.')
+        pageController.broadcastNotice(ctx, true, 'Removed meta-prompt block.')
         SecurityGuards.sendHtml(ctx, renderMetaPromptsZoneHtml(active, project))
     }
 

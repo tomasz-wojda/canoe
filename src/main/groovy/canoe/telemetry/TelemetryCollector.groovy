@@ -39,6 +39,24 @@ class TelemetryCollector {
     private volatile String contextProvenance = Provenance.UNAVAILABLE
 
     private ScheduledExecutorService scheduler
+    private final Map<String, TelemetryCollector> workspaces = new java.util.concurrent.ConcurrentHashMap<>()
+    private String profileId
+    private TelemetryCollector host
+
+    // Only the root samples hardware and LM Studio. Each profile has independent turn metrics.
+    TelemetryCollector forProfile(String id) {
+        return workspaces.computeIfAbsent(id) { String key ->
+            TelemetryCollector child = new TelemetryCollector(telemetryRepo, null, { -> latestLmStudio })
+            child.profileId = key
+            child.host = this
+            child.sampleOnce()
+            return child
+        }
+    }
+
+    void forgetProfile(String id) {
+        workspaces.remove(id)
+    }
 
     /**
      * Initializes TelemetryCollector over TelemetryRepository, HostHardwareProbe, and an LM Studio status supplier.
@@ -100,7 +118,7 @@ class TelemetryCollector {
      */
     Map<String, Object> sampleOnce() {
         // HostHardwareProbe.sample reads CPU, RAM, disk, and optional nvidia-smi metrics
-        Map<String, Object> hw = hardwareProbe != null ? hardwareProbe.sample() : [:]
+        Map<String, Object> hw = host != null ? host.latestHardware : (hardwareProbe?.sample() ?: [:])
         latestHardware = hw
         if (lmStudioStatusSupplier != null) {
             try {
@@ -133,6 +151,7 @@ class TelemetryCollector {
                 history.removeFirst()
             }
         }
+        workspaces.values().each { it.sampleOnce() }
         return point
     }
 
@@ -205,6 +224,7 @@ class TelemetryCollector {
      * Output: void.
      */
     void setEnginePhase(String phase, String modelLabel = null) {
+        workspaces.values().each { it.setEnginePhase(phase, modelLabel) }
         currentPhase = phase ?: 'idle'
         if (modelLabel) {
             activeModelLabel = modelLabel
@@ -243,11 +263,11 @@ class TelemetryCollector {
             hardware: new LinkedHashMap<String, Object>(latestHardware),
             history: historyCopy,
             // TelemetryRepository.summarizeByProvider aggregates per-provider/model stats
-            providerRollups: telemetryRepo != null ? telemetryRepo.summarizeByProvider() : [],
+            providerRollups: telemetryRepo != null ? telemetryRepo.summarizeByProvider(profileId) : [],
             // TelemetryRepository.listRecent fetches latest N request ledger entries
-            recentRequests: telemetryRepo != null ? telemetryRepo.listRecent(requestLimit) : [],
+            recentRequests: telemetryRepo != null ? telemetryRepo.listRecent(requestLimit, profileId) : [],
             // TelemetryRepository.overallTotals sums total requests and reported tokens
-            totals: telemetryRepo != null ? telemetryRepo.overallTotals() : [requests: 0, errors: 0, tokensIn: 0L, tokensOut: 0L, cachedTokens: 0L]
+            totals: telemetryRepo != null ? telemetryRepo.overallTotals(profileId) : [requests: 0, errors: 0, tokensIn: 0L, tokensOut: 0L, cachedTokens: 0L]
         )
     }
 

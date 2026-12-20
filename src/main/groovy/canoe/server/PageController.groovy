@@ -90,7 +90,7 @@ class PageController {
      */
     void handleChatTab(Context ctx) {
         String requestedChatId = ctx.queryParam('chatId')?.trim() ?: null
-        String mainHtml = renderChatTabFragment(requestedChatId)
+        String mainHtml = renderChatTabFragment(ProfileSession.active(ctx), requestedChatId)
         respondTabOrShell(ctx, 'chat', mainHtml)
     }
 
@@ -104,7 +104,7 @@ class PageController {
         int limit = (limitRaw != null && limitRaw.isInteger())
             ? Math.max(1, Math.min(200, Integer.parseInt(limitRaw)))
             : 25
-        String mainHtml = renderDashboardTabFragment(limit)
+        String mainHtml = renderDashboardTabFragment(ProfileSession.active(ctx).id, limit)
         respondTabOrShell(ctx, 'dashboard', mainHtml)
     }
 
@@ -154,9 +154,10 @@ class PageController {
             ctx.formParam('defaultModelRef'),
             ctx.formParam('defaultThinking')
         )
-        broadcastTopBar('chat')
-        broadcastNotice(true, "Created and activated profile '${created.name}'.")
-        String html = renderChatTabFragment(null)
+        ProfileSession.select(ctx, created)
+        broadcastTopBar(ctx, 'chat')
+        broadcastNotice(ctx, true, "Created and activated profile '${created.name}'.")
+        String html = renderChatTabFragment(ProfileSession.active(ctx), null)
         if (SecurityGuards.isHtmxRequest(ctx)) {
             html = html + CLEAR_MODAL_OOB
         }
@@ -175,9 +176,10 @@ class PageController {
         String tab = normalizeTab(ctx.formParam('currentTab'))
         // ProfileService.switchProfile marks the chosen profile active in SQLite
         Profile active = profileService.switchProfile(profileId.trim())
-        broadcastTopBar(tab)
-        broadcastNotice(true, "Switched active profile to '${active.name}'.")
-        SecurityGuards.sendHtml(ctx, renderMainViewForTab(tab))
+        ProfileSession.select(ctx, active)
+        broadcastTopBar(ctx, tab)
+        broadcastNotice(ctx, true, "Switched active profile to '${active.name}'.")
+        SecurityGuards.sendHtml(ctx, renderMainViewForTab(ctx, tab))
     }
 
     /**
@@ -199,10 +201,10 @@ class PageController {
             ctx.formParam('defaultThinking'),
             expectedRev
         )
-        broadcastTopBar('chat')
+        broadcastTopBar(ctx, 'chat')
         String noticeHtml = LayoutViews.notice(true, "Saved profile '${updated.name}' (revision ${updated.revision}).")
         // EventHub.broadcast synchronizes other open browser tabs
-        eventHub.broadcast('notice', noticeHtml)
+        eventHub.sendToSession(ctx, 'notice', noticeHtml)
         if (SecurityGuards.isHtmxRequest(ctx)) {
             noticeHtml = noticeHtml + CLEAR_MODAL_OOB
         }
@@ -217,10 +219,16 @@ class PageController {
     void handleDeleteProfile(Context ctx) {
         String id = ctx.pathParam('id')
         // ProfileService.deleteProfile deletes cascaded projects/chats and activates next profile
-        Profile nextActive = profileService.deleteProfile(id)
-        broadcastTopBar('chat')
-        broadcastNotice(true, "Profile deleted. Active profile is now '${nextActive.name}'.")
-        String html = renderChatTabFragment(null)
+        Profile fallback = profileService.deleteProfile(id)
+        Profile nextActive = ProfileSession.active(ctx)
+        if (nextActive.id == id) {
+            nextActive = fallback
+            ProfileSession.select(ctx, fallback)
+        }
+        telemetryCollector.forgetProfile(id)
+        broadcastTopBar(ctx, 'chat')
+        broadcastNotice(ctx, true, "Profile deleted. Active profile is now '${nextActive.name}'.")
+        String html = renderChatTabFragment(ProfileSession.active(ctx), null)
         if (SecurityGuards.isHtmxRequest(ctx)) {
             html = html + CLEAR_MODAL_OOB
         }
@@ -254,9 +262,7 @@ class PageController {
      * Inputs: requestedChatId (String optional chat ID to focus).
      * Output: Escaped HTML String.
      */
-    String renderChatTabFragment(String requestedChatId) {
-        // ProfileService.activeProfile returns the active workspace profile
-        Profile active = profileService.activeProfile()
+    String renderChatTabFragment(Profile active, String requestedChatId) {
         // ProjectService.listProjects loads non-archived projects in active profile
         List<Project> projects = projectService.listProjects(active.id, false)
         // ChatService.listChats loads pinned-first conversations in active profile
@@ -316,8 +322,7 @@ class PageController {
      * Inputs: activeChatId (String nullable).
      * Output: Escaped HTML String.
      */
-    String renderSidebarForActiveProfile(String activeChatId) {
-        Profile active = profileService.activeProfile()
+    String renderSidebarForActiveProfile(Profile active, String activeChatId) {
         List<Project> projects = projectService.listProjects(active.id, false)
         List<Chat> chats = chatService.listChats(active.id)
         // ChatViews.sidebarLists builds the Quick Chats and Projects sidebar HTML
@@ -329,9 +334,9 @@ class PageController {
      * Inputs: requestLimit (int max recent request rows).
      * Output: Escaped HTML String.
      */
-    String renderDashboardTabFragment(int requestLimit = 25) {
+    String renderDashboardTabFragment(String profileId, int requestLimit = 25) {
         // TelemetryCollector.snapshot compiles engine, hardware, sparkline history, and request rollups
-        TelemetrySnapshot snap = telemetryCollector.snapshot(requestLimit)
+        TelemetrySnapshot snap = telemetryCollector.forProfile(profileId).snapshot(requestLimit)
         List<ProviderConnection> connections = providerService.listConnections()
         // DashboardViews.dashboardTab builds the provenance-tagged dashboard HTML
         return DashboardViews.dashboardTab(snap, connections)
@@ -355,15 +360,15 @@ class PageController {
      * Inputs: tab (String).
      * Output: Escaped HTML String.
      */
-    String renderMainViewForTab(String tab) {
+    String renderMainViewForTab(Context ctx, String tab) {
         String clean = normalizeTab(tab)
         if (clean == 'dashboard') {
-            return renderDashboardTabFragment(25)
+            return renderDashboardTabFragment(ProfileSession.active(ctx).id, 25)
         }
         if (clean == 'models') {
             return renderModelsTabFragment(null, 'google')
         }
-        return renderChatTabFragment(null)
+        return renderChatTabFragment(ProfileSession.active(ctx), null)
     }
 
     /**
@@ -371,13 +376,13 @@ class PageController {
      * Inputs: activeTab (String current tab slug).
      * Output: void.
      */
-    void broadcastTopBar(String activeTab = 'chat') {
+    void broadcastTopBar(Context ctx, String activeTab = 'chat') {
         List<Profile> profiles = profileService.listProfiles()
-        Profile active = profileService.activeProfile()
-        TelemetrySnapshot snap = telemetryCollector.snapshot(10)
+        Profile active = ProfileSession.active(ctx)
+        TelemetrySnapshot snap = telemetryCollector.forProfile(active.id).snapshot(10)
         // LayoutViews.profileSwitcher and topStatusPill render the top bar widgets
-        eventHub.broadcast('top-profile', LayoutViews.profileSwitcher(profiles, active, normalizeTab(activeTab)))
-        eventHub.broadcast('top-status', LayoutViews.topStatusPill(snap))
+        eventHub.sendToSession(ctx, 'top-profile', LayoutViews.profileSwitcher(profiles, active, normalizeTab(activeTab)))
+        eventHub.sendToSession(ctx, 'top-status', LayoutViews.topStatusPill(snap))
     }
 
     /**
@@ -385,8 +390,8 @@ class PageController {
      * Inputs: activeChatId (String nullable).
      * Output: void.
      */
-    void broadcastSidebar(String activeChatId = null) {
-        eventHub.broadcast('sidebar-chats', renderSidebarForActiveProfile(activeChatId))
+    void broadcastSidebar(Profile active, String activeChatId = null) {
+        eventHub.broadcast(active.id, 'sidebar-chats', renderSidebarForActiveProfile(active, activeChatId))
     }
 
     /**
@@ -395,12 +400,14 @@ class PageController {
      * Output: void.
      */
     void broadcastDashboard() {
-        TelemetrySnapshot snap = telemetryCollector.snapshot(25)
         List<ProviderConnection> connections = providerService.listConnections()
-        eventHub.broadcast('top-status', LayoutViews.topStatusPill(snap))
-        eventHub.broadcast('dash-engines', DashboardViews.enginesRow(snap, connections))
-        eventHub.broadcast('dash-metrics', DashboardViews.metricsRow(snap))
-        eventHub.broadcast('dash-requests', DashboardViews.requestsSection(snap))
+        for (String id : eventHub.connectedProfiles()) {
+            TelemetrySnapshot snap = telemetryCollector.forProfile(id).snapshot(25)
+            eventHub.broadcast(id, 'top-status', LayoutViews.topStatusPill(snap))
+            eventHub.broadcast(id, 'dash-engines', DashboardViews.enginesRow(snap, connections))
+            eventHub.broadcast(id, 'dash-metrics', DashboardViews.metricsRow(snap))
+            eventHub.broadcast(id, 'dash-requests', DashboardViews.requestsSection(snap))
+        }
     }
 
     /**
@@ -408,8 +415,8 @@ class PageController {
      * Inputs: activeChatId (String nullable).
      * Output: void.
      */
-    void broadcastChromeAndDashboard(String activeChatId = null) {
-        broadcastSidebar(activeChatId)
+    void broadcastChromeAndDashboard(Profile active, String activeChatId = null) {
+        broadcastSidebar(active, activeChatId)
         broadcastDashboard()
     }
 
@@ -418,8 +425,8 @@ class PageController {
      * Inputs: ok (boolean), message (String), toneOverride (String nullable).
      * Output: void.
      */
-    void broadcastNotice(boolean ok, String message, String toneOverride = null) {
-        eventHub.broadcast('notice', LayoutViews.notice(ok, message, toneOverride))
+    void broadcastNotice(Context ctx, boolean ok, String message, String toneOverride = null) {
+        eventHub.sendToSession(ctx, 'notice', LayoutViews.notice(ok, message, toneOverride))
     }
 
     /**
@@ -433,8 +440,8 @@ class PageController {
             return
         }
         List<Profile> profiles = profileService.listProfiles()
-        Profile active = profileService.activeProfile()
-        TelemetrySnapshot snap = telemetryCollector.snapshot(10)
+        Profile active = ProfileSession.active(ctx)
+        TelemetrySnapshot snap = telemetryCollector.forProfile(active.id).snapshot(10)
         // LayoutViews.shell wraps mainHtml in the complete HTML5 document
         String page = LayoutViews.shell(tabName, profiles, active, snap, mainHtml)
         SecurityGuards.sendHtml(ctx, page)

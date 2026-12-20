@@ -49,7 +49,7 @@ class ProviderRepository {
             return connRows.collect { GroovyRowResult r ->
                 String cid = r.id.toString()
                 // SecretVault.hasKey(String) returns boolean true if a secret exists without returning the secret
-                boolean keyPresent = vault != null ? vault.hasKey(cid) : false
+                boolean keyPresent = vault != null ? vault.hasKey(r.credential_ref) : false
                 // ProviderConnection.fromRow builds a non-secret domain projection
                 return ProviderConnection.fromRow(r, keyPresent, modelsByConn[cid])
             }
@@ -74,7 +74,7 @@ class ProviderRepository {
                 'SELECT * FROM provider_models WHERE connection_id = ? ORDER BY display_name ASC, model_id ASC',
                 [id]
             ).collect { GroovyRowResult m -> mapModelRow(m) }
-            boolean keyPresent = vault != null ? vault.hasKey(id) : false
+            boolean keyPresent = vault != null ? vault.hasKey(row.credential_ref) : false
             return ProviderConnection.fromRow(row, keyPresent, models)
         }
     }
@@ -152,6 +152,8 @@ class ProviderRepository {
                 ''', [kind, providerKey, name, baseUrl, protocol, reasoningFormat, enabled ? 1 : 0, now, id])
             }
 
+            // The endpoint, credential reference and inventory commit together.
+            sql.executeUpdate('UPDATE provider_connections SET credential_ref = ? WHERE id = ?', [connData.credentialRef, id])
             sql.execute('DELETE FROM provider_models WHERE connection_id = ?', [id])
             for (Map m : validatedModels) {
                 sql.executeInsert('''
@@ -217,9 +219,7 @@ class ProviderRepository {
             throw new ValidationException('The built-in LM Studio (Local) connection cannot be deleted; edit or disable it instead.')
         }
         db.withTransaction { Sql sql ->
-            sql.executeUpdate('UPDATE profiles SET default_connection_id = NULL, default_model_id = NULL WHERE default_connection_id = ?', [id])
-            sql.executeUpdate('UPDATE projects SET connection_id = NULL, model_id = NULL WHERE connection_id = ?', [id])
-            sql.executeUpdate('UPDATE chats SET connection_id = NULL, model_id = NULL WHERE connection_id = ?', [id])
+            // Keep selection IDs as unavailable so deletion cannot redirect a conversation.
             sql.execute('DELETE FROM provider_connections WHERE id = ?', [id])
         }
     }

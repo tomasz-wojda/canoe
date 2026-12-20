@@ -96,6 +96,8 @@
 
 ## 3. Server-Sent Events (SSE) Framing Contract (`/events`)
 
+Clients must keep the same session cookie across HTTP requests and the event stream. A new session starts with the last selected profile. Tabs in a session share a selection. Switching profiles changes event routing on existing connections. Chat fragments, sidebars and dashboard data go to the matching profile. Notices, the profile switcher and launcher panel updates go to the initiating session. Provider configuration and hardware remain host-wide. Profiles are workspaces within a local application and do not provide user authentication.
+
 | Event Name | Swap Target | Cadence | Payload Contract |
 |---|---|---|---|
 | `: hb` (comment) | none (keep-alive) | Every 15 s | Comment frame maintaining socket liveness. |

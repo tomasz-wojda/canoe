@@ -125,7 +125,7 @@ class ProviderController {
             models: models
         ])
         pageController.broadcastDashboard()
-        pageController.broadcastNotice(true, "Saved provider '${saved.name}' with ${saved.models.size()} model(s).")
+        pageController.broadcastNotice(ctx, true, "Saved provider '${saved.name}' with ${saved.models.size()} model(s).")
         SecurityGuards.sendHtml(ctx, ModelSettingsViews.providersPanel(providerService.listConnections(), null, 'google'))
     }
 
@@ -139,7 +139,7 @@ class ProviderController {
         // ProviderService.testSavedConnection probes /models and records sanitized health status
         Map<String, Object> result = providerService.testSavedConnection(id)
         pageController.broadcastDashboard()
-        pageController.broadcastNotice(result.ok as boolean, result.message?.toString() ?: 'Connection check finished.')
+        pageController.broadcastNotice(ctx, result.ok as boolean, result.message?.toString() ?: 'Connection check finished.')
         SecurityGuards.sendHtml(ctx, ModelSettingsViews.providersPanel(providerService.listConnections(), null, 'google'))
     }
 
@@ -153,7 +153,7 @@ class ProviderController {
         // ProviderService.deleteConnection deletes SQLite rows and purges SecretVault key
         providerService.deleteConnection(id)
         pageController.broadcastDashboard()
-        pageController.broadcastNotice(true, 'Removed provider connection.')
+        pageController.broadcastNotice(ctx, true, 'Removed provider connection.')
         SecurityGuards.sendHtml(ctx, ModelSettingsViews.providersPanel(providerService.listConnections(), null, 'google'))
     }
 

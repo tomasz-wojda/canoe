@@ -11,6 +11,7 @@ class StreamCoalescer {
     static final long META_INTERVAL_MS = 400L
 
     private final EventHub hub
+    private final String profileId
     private final String bodyEventName
     private final String metaEventName
     private long lastBodySentAt = 0L
@@ -23,7 +24,8 @@ class StreamCoalescer {
      * Inputs: hub (EventHub), messageId (String assistant message ID).
      * Output: StreamCoalescer.
      */
-    StreamCoalescer(EventHub hub, String messageId) {
+    StreamCoalescer(EventHub hub, String profileId, String messageId) {
+        this.profileId = profileId
         this.hub = hub
         this.bodyEventName = "msg-${messageId}-body"
         this.metaEventName = "msg-${messageId}-meta"
@@ -38,8 +40,8 @@ class StreamCoalescer {
         long now = System.currentTimeMillis()
         if ((now - lastBodySentAt) >= BODY_INTERVAL_MS) {
             String rendered = bodyHtmlSupplier.call()
-            // EventHub.broadcast pushes single-line SSE frame to all open tabs
-            hub.broadcast(bodyEventName, rendered)
+            // EventHub.broadcast pushes single-line SSE frame to tabs on this profile
+            hub.broadcast(profileId, bodyEventName, rendered)
             lastBodySentAt = now
             pendingBodyHtml = null
         } else {
@@ -56,7 +58,7 @@ class StreamCoalescer {
         long now = System.currentTimeMillis()
         if ((now - lastMetaSentAt) >= META_INTERVAL_MS) {
             String rendered = metaHtmlSupplier.call()
-            hub.broadcast(metaEventName, rendered)
+            hub.broadcast(profileId, metaEventName, rendered)
             lastMetaSentAt = now
             pendingMetaHtml = null
         } else {
@@ -73,11 +75,11 @@ class StreamCoalescer {
         pendingBodyHtml = null
         pendingMetaHtml = null
         if (finalBodyHtml != null) {
-            hub.broadcast(bodyEventName, finalBodyHtml)
+            hub.broadcast(profileId, bodyEventName, finalBodyHtml)
             lastBodySentAt = System.currentTimeMillis()
         }
         if (finalMetaHtml != null) {
-            hub.broadcast(metaEventName, finalMetaHtml)
+            hub.broadcast(profileId, metaEventName, finalMetaHtml)
             lastMetaSentAt = System.currentTimeMillis()
         }
     }

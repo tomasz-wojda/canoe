@@ -158,8 +158,8 @@ class CanoeMain {
         )
         pageRef[0] = pageController
 
-        ChatController chatController = new ChatController(profileService, chatService, pageController)
-        ProjectController projectController = new ProjectController(profileService, projectService, pageController)
+        ChatController chatController = new ChatController(chatService, pageController)
+        ProjectController projectController = new ProjectController(projectService, pageController)
         ProviderController providerController = new ProviderController(providerService, secretVault, pageController)
         LmStudioController lmStudioController = new LmStudioController(lmStudioService, telemetryCollector, eventHub, pageController)
 

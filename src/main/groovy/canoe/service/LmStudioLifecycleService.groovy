@@ -83,7 +83,7 @@ class LmStudioLifecycleService {
     Map<String, Object> refreshState() {
         ProviderConnection conn = providerRepo.findById('conn_lmstudio', secretVault)
         String baseUrl = conn?.baseUrl ?: 'http://127.0.0.1:1234/v1'
-        String apiKey = secretVault.getKey('conn_lmstudio')
+        String apiKey = secretVault.getKey(conn?.credentialRef)
 
         // LmStudioRestClient.inspectServerModels queries /api/v0/models with /v1/models fallback
         Map<String, Object> httpProbe = restClient.inspectServerModels(baseUrl, apiKey)

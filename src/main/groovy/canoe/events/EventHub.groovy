@@ -7,13 +7,15 @@
 package canoe.events
 
 import io.javalin.http.sse.SseClient
-import java.util.concurrent.CopyOnWriteArrayList
+import canoe.server.ProfileSession
+import io.javalin.http.Context
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 class EventHub {
-    private final CopyOnWriteArrayList<SseClient> clients = new CopyOnWriteArrayList<>()
+    private final Map<SseClient, ProfileSession> clients = new ConcurrentHashMap<>()
     private final ScheduledExecutorService heartbeat = Executors.newSingleThreadScheduledExecutor { Runnable r ->
         Thread thread = new Thread(r, 'canoe-sse-heartbeat')
         thread.daemon = true
@@ -34,8 +36,8 @@ class EventHub {
      * Inputs: client (SseClient).
      * Output: void.
      */
-    void register(SseClient client) {
-        clients.add(client)
+    void register(SseClient client, ProfileSession scope) {
+        clients.put(client, scope)
         // SseClient.onClose registers a callback invoked when the browser closes EventSource
         client.onClose { clients.remove(client) }
     }
@@ -50,21 +52,33 @@ class EventHub {
     }
 
     /**
-     * Broadcasts an HTML fragment to all connected SSE clients under eventName.
+     * Broadcasts an HTML fragment to matching SSE clients under eventName.
      * Outer newlines are collapsed to spaces for single-line SSE data framing while
      * '&#10;' numeric character references inside <pre><code> remain intact.
      * Inputs: eventName (String SSE event name matching sse-swap), html (String HTML fragment).
      * Output: void.
      */
-    void broadcast(String eventName, String html) {
-        if (!eventName) {
+    void sendToSession(Context ctx, String eventName, String html) {
+        broadcast(ProfileSession.active(ctx).id, eventName, html, ProfileSession.scope(ctx))
+    }
+
+    Set<String> connectedProfiles() {
+        return clients.values().collect { it.profileId }.toSet()
+    }
+
+    void broadcast(String profileId, String eventName, String html, ProfileSession target = null) {
+        if (!profileId || !eventName) {
             return
         }
         String singleLine = (html ?: '').replaceAll(/\r?\n/, ' ')
-        for (SseClient client : clients) {
+        for (SseClient client : clients.keySet()) {
             try {
                 // SseClient.sendEvent writes 'event: <eventName>\ndata: <singleLine>\n\n'
-                client.sendEvent(eventName, singleLine)
+                ProfileSession scope = clients.get(client)
+                if (scope == null || (target != null && !scope.is(target))) continue
+                synchronized (scope) {
+                    if (scope.profileId == profileId) client.sendEvent(eventName, singleLine)
+                }
             } catch (Exception ignored) {
                 clients.remove(client)
             }
@@ -77,7 +91,7 @@ class EventHub {
      * Output: void.
      */
     private void sendComment(String commentText) {
-        for (SseClient client : clients) {
+        for (SseClient client : clients.keySet()) {
             try {
                 client.sendComment(commentText)
             } catch (Exception ignored) {
