@@ -105,7 +105,7 @@ Models & Providers, empty Chat, the active composer and a restored
 transcript. It uses a long model ID and checks control positions and
 whether another element covers the input or Send button.
 
-| Viewport widths (CSS pixels) | Result |
+| Viewport widths (CSS pixels) | Local Chrome result |
 |---|---|
 | 320, 390, 768, 1024, 1366, 1920 | All five states passed at every width |
 
@@ -125,3 +125,22 @@ node src/test/browser/smoke.cjs
 
 UI04–UI10 remain open. Phase 4 can build on these checks with visual
 comparisons and broader keyboard and accessibility coverage.
+
+### UI01–UI03 follow-up — 320px layout with wider fonts
+
+Both Ubuntu jobs in the [original Phase 1 CI run](https://github.com/tomasz-wojda/canoe/actions/runs/50698114508)
+measured a 344px Models page at a 320px viewport. Windows Chrome
+with DejaVu Sans reproduced that width. The Estimate Resources
+button extended past the right edge. Fetch Available Models also
+extended past the left edge without increasing the page width.
+
+Launcher and provider buttons now wrap their labels and grow in
+height within their panels. The chat composer reserves the full
+Send button width and gives the remaining space to the textarea.
+The browser suite retains all original assertions and checks visible
+buttons in both model panels for overflow and clipped labels.
+
+With the fix, the Models page measured 320px at a 320px viewport.
+The full smoke test passed at all six widths in Windows Chrome
+159.0.8154.108 with both the default font and a temporary DejaVu Sans
+override. The hosted Ubuntu jobs provide the native Linux check.

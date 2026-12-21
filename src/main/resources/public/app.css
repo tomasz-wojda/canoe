@@ -506,6 +506,11 @@ code, pre {
   background: var(--cn-subtle);
 }
 
+/* Reserve the full Send button width and let the textarea take the rest. */
+.chat-composer .has-addons .control:not(.is-expanded) {
+  flex: none;
+}
+
 .composer-controls {
   display: flex;
   flex-wrap: wrap;
@@ -574,6 +579,15 @@ code, pre {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr));
   gap: 1rem;
   align-items: start;
+}
+
+/* Allow wide launcher and provider labels to wrap inside their panel. */
+.models-grid .button {
+  max-width: 100%;
+  min-height: 2.5em;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .metaprompt-card {

@@ -30,6 +30,14 @@ async function checkLayout(page, view) {
         }
         for (const id of ['lmstudio-panel','providers-panel']) {
           const box = document.querySelector('#' + id + ' > .box')
+          // A right-aligned action can extend past the left edge without increasing page width.
+          for (const action of box.querySelectorAll('button')) {
+            if (!action.getClientRects().length) continue
+            contained(action, box)
+            if (action.scrollWidth > action.clientWidth + 1 ||
+                action.scrollHeight > action.clientHeight + 1)
+              failures.push('clipped label: ' + action.innerText)
+          }
           const header = box.querySelector('.level')
           const occupied = [bounds(header.querySelector('h2'))]
           const buttons = header.querySelectorAll('button')
