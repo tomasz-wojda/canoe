@@ -83,7 +83,12 @@ class ModelSettingsViews {
                 String unloadBtn = cliAvailable
                     ? "<button type=\"button\" class=\"button is-small is-danger is-light\" hx-post=\"/lmstudio/unload\" hx-vals='{\"identifier\":\"${HtmlEscaper.esc(id)}\"}' hx-target=\"#lmstudio-panel\">Unload</button>"
                     : ''
-                loadedHtml << "<tr class=\"num\"><td><strong>${HtmlEscaper.esc(id)}</strong></td><td>${m.contextLength ?: 'default'}</td><td>${HtmlEscaper.esc(m.quantization ?: '—')}</td><td>${unloadBtn}</td></tr>"
+                loadedHtml << """<tr class="num">
+                  <td><strong>${HtmlEscaper.esc(id)}</strong></td>
+                  <td data-label="Context">${m.contextLength ?: 'default'}</td>
+                  <td data-label="Quant">${HtmlEscaper.esc(m.quantization ?: '—')}</td>
+                  <td>${unloadBtn}</td>
+                </tr>"""
             }
             loadedHtml << '</tbody></table></div>'
             if (cliAvailable && loaded.size() > 1) {
@@ -138,9 +143,9 @@ class ModelSettingsViews {
   <div class="level is-mobile mb-2">
     <div class="level-left"><h2 class="title is-5 mb-0">${LayoutViews.icon('hdd-network')}&nbsp;Local LM Studio Launcher</h2></div>
     <div class="level-right">
-      ${statusTag}&nbsp;
-      ${serverBtns}&nbsp;
-      <button type="button" class="button is-small is-link is-light" hx-get="/providers/editor?id=conn_lmstudio" hx-target="#provider-editor-slot" title="Edit local LM Studio endpoint URL, key, and models">${LayoutViews.icon('gear')}&nbsp;Configure Endpoint</button>&nbsp;
+      ${statusTag}
+      ${serverBtns}
+      <button type="button" class="button is-small is-link is-light" hx-get="/providers/editor?id=conn_lmstudio" hx-target="#provider-editor-slot" title="Edit local LM Studio endpoint URL, key, and models">${LayoutViews.icon('gear')}&nbsp;Configure Endpoint</button>
       <button type="button" class="button is-small is-light" hx-post="/lmstudio/refresh" hx-target="#lmstudio-panel" title="Rescan LM Studio models">${LayoutViews.icon('arrow-clockwise')}</button>
     </div>
   </div>

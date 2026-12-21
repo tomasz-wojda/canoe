@@ -203,8 +203,12 @@
     }
   });
 
-  document.body.addEventListener('htmx:afterSettle', function () {
+  document.body.addEventListener('htmx:afterSettle', function (event) {
     syncActiveTopTab();
+    // On stacked layouts the sidebar can push a newly opened chat below the fold.
+    if (event.detail.target?.id === 'chat-stage' && window.matchMedia('(max-width: 60rem)').matches) {
+      document.querySelector('.chat-composer')?.scrollIntoView({block: 'nearest'});
+    }
   });
 
   document.body.addEventListener('htmx:sseMessage', function (event) {

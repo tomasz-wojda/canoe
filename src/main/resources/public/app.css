@@ -77,6 +77,7 @@ code, pre {
 }
 
 .topbar-left, .topbar-center, .topbar-right {
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 0.55rem;
@@ -129,6 +130,7 @@ code, pre {
 }
 
 .status-pill {
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
@@ -171,6 +173,74 @@ code, pre {
 /* Main View Container */
 .main-shell {
   padding: 0.85rem 1rem 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+/* Bulma's mobile levels otherwise keep both action groups on one line. */
+.level.is-mobile, .level.is-mobile :is(.level-left, .level-right) {
+  flex-flow: row wrap;
+  gap: 0.5rem;
+}
+
+.level.is-mobile :is(.level-left, .level-right),
+.field .control, .composer-controls .select, #top-profile, #top-status {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.select select {
+  max-width: 100%;
+}
+
+.main-shell .tag {
+  max-width: 100%;
+  height: auto;
+  min-height: 2em;
+  white-space: normal;
+}
+
+/* Wide data belongs in Bulma's scrollable table, not the page. */
+.table-container {
+  overflow-wrap: normal;
+}
+
+#lmstudio-panel td:first-child {
+  min-width: 9rem;
+  overflow-wrap: anywhere;
+}
+
+/* Keep the model name and Unload action together on narrow screens. */
+@media (max-width: 32rem) {
+  #lmstudio-panel .table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  #lmstudio-panel .table, #lmstudio-panel tbody {
+    display: block;
+  }
+  #lmstudio-panel tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    border-bottom: 1px solid var(--cn-border);
+  }
+  #lmstudio-panel .table td {
+    border: 0;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+  #lmstudio-panel td:first-child {
+    flex-basis: 100%;
+  }
+  #lmstudio-panel td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--cn-muted);
+    font-size: 0.85rem;
+  }
 }
 
 /* Tab 1: Two-Column Chat Workspace */
@@ -326,6 +396,7 @@ code, pre {
 }
 
 .msg-card__head {
+  flex-wrap: wrap;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -446,14 +517,14 @@ code, pre {
 /* Tab 2: Dashboard Grid & Sparklines */
 .dash-grid-2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
   gap: 0.85rem;
   margin-bottom: 0.85rem;
 }
 
 .dash-metrics-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
   gap: 0.85rem;
   margin-bottom: 0.85rem;
 }
@@ -500,7 +571,7 @@ code, pre {
 /* Tab 3: Models & Providers */
 .models-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(25rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr));
   gap: 1rem;
   align-items: start;
 }
@@ -671,12 +742,60 @@ code, pre {
   .htmx-settling { background-color: transparent; }
 }
 
+@media (max-width: 75rem) {
+  .canoe-topbar, .notice-bar, .chat-sidebar {
+    position: static;
+  }
+}
+
 @media (max-width: 60rem) {
   .chat-workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .chat-sidebar {
-    position: static;
     max-height: 18rem;
+  }
+  .chat-stage {
+    min-height: 0;
+  }
+  .chat-transcript {
+    min-height: 6rem;
+    max-height: 45dvh;
+  }
+}
+
+@media (max-width: 48rem) {
+  .canoe-topbar, .main-shell, .chat-stage__head, .chat-composer {
+    padding: 0.6rem;
+  }
+  .canoe-topbar, .nav-tabs {
+    gap: 0.35rem;
+  }
+  .nav-tab {
+    padding: 0.35rem;
+  }
+  .models-grid .box {
+    padding: 0.75rem;
+  }
+}
+
+@media (max-width: 28rem) {
+  #top-profile .control:has(.is-static), .nav-tab .bi {
+    display: none;
+  }
+  .nav-tabs, .topbar-left {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .nav-tab {
+    justify-content: center;
+    text-align: center;
+    padding-inline: 0.2rem;
+  }
+  .composer-controls .select:first-child {
+    width: 100%;
+  }
+  .chat-composer .select select {
+    width: 100%;
   }
 }

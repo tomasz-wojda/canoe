@@ -1,5 +1,9 @@
 # Canoe — GUI design review
 
+> **Phase 1 complete.** UI01–UI03 passed local Chrome checks at six widths.
+> Sections 1–6 preserve the original review and pre-fix screenshots.
+> See [Phase 1 results](#7-phase-1-results) for current behaviour.
+
 **Overall assessment: 7/10.** Canoe has a solid foundation for a technical desktop application. I would keep the existing design and focus on usability, visual hierarchy and responsive behaviour.
 
 I reviewed the running application in Chrome at 1366, 1024 and 390 pixels wide.
@@ -85,3 +89,39 @@ This also affects desktop users with smaller windows or increased browser zoom.
 **My recommendation is an incremental GUI refinement.** Fix the layout defects first, reduce visual clutter second, and preserve the existing user experience throughout.
 
 No application code was changed. Paid-provider testing remains paused.
+
+## 7. Phase 1 results
+
+| Finding | Change | Verified behaviour |
+|---|---|---|
+| UI01 | Provider actions wrap within their panels. Narrow screens show the model identifier above its settings. | Header buttons stay inside their panel and clear of headings and one another. Unload fits on the 390px display. |
+| UI02 | Grid columns shrink to fit the available space. Long names and badges wrap. | Chat, Dashboard and Models & Providers fit the page without horizontal scrolling. Wide data tables and code blocks can still scroll internally. |
+| UI03 | The stacked chat layout brings the composer into view when a chat opens from the sidebar. | The input and Send button are reachable together. Send is visible immediately after opening a quick chat at 390 × 844. |
+
+### Responsive regression coverage
+
+The [Chrome smoke test](../src/test/browser/smoke.cjs) checks Dashboard,
+Models & Providers, empty Chat, the active composer and a restored
+transcript. It uses a long model ID and checks control positions and
+whether another element covers the input or Send button.
+
+| Viewport widths (CSS pixels) | Result |
+|---|---|
+| 320, 390, 768, 1024, 1366, 1920 | All five states passed at every width |
+
+The original 390px Dashboard measured 595px wide before the fix. The
+new test reproduced this failure before the layout changes. Three
+consecutive runs passed on Windows in headless Chrome 159.0.8154.108.
+These checks use resized desktop Chrome. Physical devices and mobile
+keyboards remain untested.
+
+Follow the [browser setup instructions](verification.md#repeat-the-checks)
+and run the following from the repository root in Windows CMD.
+
+```cmd
+gradlew.bat installDist
+node src/test/browser/smoke.cjs
+```
+
+UI04–UI10 remain open. Phase 4 can build on these checks with visual
+comparisons and broader keyboard and accessibility coverage.
